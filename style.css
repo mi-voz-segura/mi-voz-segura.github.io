@@ -30,7 +30,7 @@ progress{width:100%;accent-color:var(--accent)}
 .question{font-size:1.25rem;min-height:3rem}
 @keyframes pulse{50%{transform:scale(1.06)}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-video{display:block;width:100%;max-height:45vh;border-radius:1rem;margin:.6rem 0}#self{width:9rem;margin:.6rem auto;transform:scaleX(-1)}
+video{display:block;width:100%;max-height:45vh;border-radius:1rem;margin:.6rem 0}#self{width:9rem;margin:.6rem auto;transform:scaleX(-1)}#ojo{transform:scaleX(-1)}video[hidden]{display:none}
 [hidden]{display:none!important}textarea,input:not([type=checkbox]),select{display:block;width:100%;margin:.3rem 0 .6rem}button{margin-right:.3rem}
 #note{position:fixed;bottom:3.8rem;left:1rem;right:1rem;margin:0;background:var(--bg)}#note:empty{display:none}.card.error{color:#ffb4a8}
 button.orb{display:grid;font-size:3rem;padding:0;margin:1.2rem auto}

@@ -567,6 +567,38 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
     ].join("\n");
   }
 
+  // src/camara.ts
+  var medio = (p) => ({ x: p.reduce((s2, q) => s2 + q.x, 0) / p.length, y: p.reduce((s2, q) => s2 + q.y, 0) / p.length });
+  function medir(p, box, ancho, alto) {
+    const a = medio(p.slice(36, 42)), b = medio(p.slice(42, 48)), d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const ang = Math.atan2(b.y - a.y, b.x - a.x);
+    const giro = Math.round(((p[30].x - (a.x + b.x) / 2) * Math.cos(ang) + (p[30].y - (a.y + b.y) / 2) * Math.sin(ang)) / d * 100) / 100;
+    const incl = Math.round(ang * 180 / Math.PI);
+    const centrada = Math.abs((box.x + box.width / 2) / ancho - 0.5) < 0.18 && Math.abs((box.y + box.height / 2) / alto - 0.5) < 0.22;
+    return { centrada, giro, incl, girada: Math.abs(giro) > 0.25, inclinada: Math.abs(incl) > 12 };
+  }
+  var carga = null;
+  function cargar() {
+    return carga ??= new Promise((bien, mal) => {
+      const s2 = document.createElement("script");
+      s2.src = "camara/face-api.js";
+      s2.onload = () => bien();
+      s2.onerror = () => {
+        s2.remove();
+        mal(new Error("carga"));
+      };
+      document.head.append(s2);
+    }).then(async () => {
+      const f = window.faceapi;
+      await f.nets.tinyFaceDetector.loadFromUri("camara");
+      await f.nets.faceLandmark68TinyNet.loadFromUri("camara");
+      return f;
+    }).catch((e) => {
+      carga = null;
+      throw e;
+    });
+  }
+
   // src/sync.ts
   var CFG = "mente-activa:sync";
   var FILE = "datos.cifrados.json";
@@ -1389,6 +1421,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     $("#main").innerHTML = `<h2>Carisma</h2>${c ? `<p>${esc(c.titulo)}</p>
   <button class="primary big" data-go="practicar">PRACTICAR HABLANDO</button><button class="big" data-go="situacion">MI SITUACIÓN</button><button class="big" data-go="conversaciones">DIARIO DE CONVERSACIONES</button><button class="big" data-go="aprender">APRENDER</button><button class="big" data-go="retos">RETOS</button>` : "<p>Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.</p>"}
   <label>${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>
+  <button class="big" data-go="camara">PROBAR CÁMARA (EN PRUEBAS)</button>
   ${c ? '<button class="danger" id="cdel">Quitar el curso</button>' : ""}`;
     $("#cfile").onchange = async (e) => {
       const f = e.target.files?.[0];
@@ -1732,14 +1765,76 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     };
     borrables(conversations);
   }
+  var ojo = null;
+  function cerrarOjo() {
+    ojo?.stream?.getTracks().forEach((t) => t.stop());
+    ojo = null;
+  }
+  function cameraTest() {
+    cerrarOjo();
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Probar cámara</h2>
+  <p class="muted">En pruebas: no puntúa. La imagen se analiza en tu aparato; no se graba ni se envía. Pon el móvil quieto, a la altura de la cara y con luz delante.</p>
+  <button class="primary big" id="on">Encender la cámara</button><p id="state" role="status"></p>
+  <video id="ojo" muted playsinline autoplay hidden></video><div class="card pre" id="med" hidden></div><button class="danger big" id="off" hidden>Parar</button>`;
+    $("#off").onclick = () => cameraTest();
+    $("#on").onclick = async () => {
+      cerrarOjo();
+      const me = ojo = {}, v = $("#ojo"), state = $("#state"), med = $("#med");
+      const sigue = () => ojo === me && v.isConnected;
+      $("#on").hidden = true;
+      state.textContent = "Preparando… la primera vez puede tardar.";
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 } } });
+        if (!sigue()) return stream.getTracks().forEach((t) => t.stop());
+        me.stream = stream;
+        v.srcObject = stream;
+        v.hidden = false;
+        $("#off").hidden = false;
+        await v.play();
+        const f = await cargar(), opciones = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 });
+        let total = 0, vistas = 0, frente = 0;
+        while (sigue()) {
+          const inicio = performance.now();
+          const r = await f.detectSingleFace(v, opciones).withFaceLandmarks(true);
+          if (!sigue()) return;
+          const seg = ((performance.now() - inicio) / 1e3).toFixed(1);
+          total++;
+          state.textContent = "";
+          med.hidden = false;
+          if (!r) med.textContent = "No te veo. Ponte delante y busca más luz.";
+          else {
+            const m = medir(r.landmarks.positions, r.detection.box, v.videoWidth, v.videoHeight);
+            vistas++;
+            if (!m.girada) frente++;
+            med.textContent = [
+              `Cara: detectada`,
+              `Centrada: ${m.centrada ? "sí" : "no, muévete hacia el centro"}`,
+              `Cabeza: ${m.girada ? "girada a un lado" : "de frente"} (giro ${m.giro})`,
+              `Inclinación: ${m.inclinada ? "inclinada" : "recta"} (${m.incl}°)`
+            ].join("\n");
+          }
+          med.textContent += `
+
+Te ha visto ${vistas} de ${total} veces · de frente ${frente}
+Cada análisis: ${seg} s`;
+          await new Promise((ok) => setTimeout(ok, 300));
+        }
+      } catch (e) {
+        if (!sigue()) return;
+        cameraTest();
+        $("#state").textContent = e?.name === "NotAllowedError" || e?.name === "NotFoundError" ? "No puedo usar la cámara. Revisa el permiso." : "No se ha podido analizar la imagen en este aparato. Revisa la conexión e inténtalo de nuevo.";
+      }
+    };
+  }
   function twice(b, action) {
     if (b.dataset.sure) return action();
     b.dataset.sure = "1";
     b.textContent = "Toca otra vez para confirmar";
   }
-  var VIEWS = { situacion: situation, conversaciones: conversations, practicar: practice, carisma, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
+  var VIEWS = { camara: cameraTest, situacion: situation, conversaciones: conversations, practicar: practice, carisma, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
   function go(v) {
     cerrarEscena();
+    cerrarOjo();
     stopMic();
     hush();
     view = v;
@@ -1771,6 +1866,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       if (active) pause();
       else save(true);
       if (esc_ && view === "escena" && document.querySelector("#goon")) enPausa("Pausado al salir de la pantalla.");
+      if (ojo && view === "camara") cameraTest();
     }
     syncNow();
   });
