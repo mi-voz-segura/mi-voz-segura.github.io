@@ -30,7 +30,7 @@
     for (let i = a.length - 1; i >= 0 && a[i].result === "espontanea"; i--) days.add(a[i].date);
     return days.size >= 3 ? "aprendida" : "recuperada";
   }
-  var dueItems = (items, today = day()) => items.filter((i) => i.due <= today).sort((a, b) => a.due.localeCompare(b.due));
+  var dueItems = (items2, today = day()) => items2.filter((i) => i.due <= today).sort((a, b) => a.due.localeCompare(b.due));
 
   // src/coach.ts
   function coachInstructions(db2, today = day()) {
@@ -40,7 +40,7 @@
     const notes = db2.notes.slice(-8).map((n) => `- [${n.area}] ${n.note}`);
     const vague = [...new Set(db2.vague.slice(-15).map((v) => v.expression))];
     const last = db2.sessions.slice(-3).map((s2) => `- ${s2.date.slice(0, 10)}: ${Math.round(s2.seconds / 60)} min; temas: ${s2.transcript.filter((t) => t.who === "ia").slice(-4, -2).map((t) => t.text.slice(0, 100)).join(" / ") || "sin transcripción"}`);
-    const list = (title, l) => `${title}:
+    const list2 = (title, l) => `${title}:
 ${l.join("\n") || "- (nada)"}`;
     return `Eres el entrenador personal de memoria y comunicación oral de ${db2.settings.name || "esta persona"}. Su prioridad es ganar seguridad al hablar: dale tiempo, no interrumpas y reconoce solo avances concretos y reales. Hablas español de España. Cercano, natural, exigente y constructivo.
 Perfil: ${db2.settings.profile.slice(0, 2e3)}
@@ -61,11 +61,11 @@ Si usa "la cosa", "eso", "lo de ahí", "para aquí y para allá" o similar, dete
 REGISTRO (en silencio, sin anunciarlo)
 Usa las funciones solo con hechos observados. Para recuerdos pendientes: primero que lo intente, nunca leas el registro antes; al terminar, registrar_recuerdo.
 
-${list("Palabras a repasar (NO las pronuncies antes de que lo intente)", words2)}
-${list("Recuerdos pendientes (privado)", moments)}
-${list("Comodines recientes", vague)}
-${list("Observaciones previas", notes)}
-${list("Sesiones recientes (evita repetir temas)", last)}`;
+${list2("Palabras a repasar (NO las pronuncies antes de que lo intente)", words2)}
+${list2("Recuerdos pendientes (privado)", moments)}
+${list2("Comodines recientes", vague)}
+${list2("Observaciones previas", notes)}
+${list2("Sesiones recientes (evita repetir temas)", last)}`;
   }
   var s = { type: "string" };
   var arr = { type: "array", items: s };
@@ -113,6 +113,40 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
   }
   var nextLevel = (level, correct, total) => total === 0 ? level : correct === total ? Math.min(10, level + 1) : correct / total < 0.6 ? Math.max(1, level - 1) : level;
 
+  // src/curso.ts
+  var str = (v) => typeof v === "string" || typeof v === "number" ? String(v).trim() : "";
+  var list = (v) => Array.isArray(v) ? v : [];
+  var texts = (v) => list(v).map(str).filter(Boolean);
+  var PLANES = [
+    ["reto_7_dias", "Reto de 7 días", (x) => `Día ${str(x.dia)}: ${str(x.mision)}`],
+    ["plan_14_dias", "Plan de 14 días", (x) => `${str(x.periodo)} · ${str(x.objetivo)}: ${str(x.practica)}`],
+    ["plan_28_dias", "Plan de 28 días", (x) => `Semana ${str(x.semana)}: ${str(x.enfoque)}${str(x.practica) ? ". " + str(x.practica) : ""}`],
+    ["plan_30_dias", "Plan de 30 días", (x) => `${str(x.periodo)} · ${str(x.objetivo)}: ${str(x.practica)}`]
+  ];
+  function parseCurso(raw) {
+    const d = raw;
+    const modulos = list(d?.modulos).map((m, i) => {
+      const id = str(m?.id) || String(i + 1), retos = [], r = { ...m, ...m?.retos };
+      if (str(r.reto_24h)) retos.push({ id: "24h", titulo: "Reto de 24 horas", items: [{ id: `${id}:24h`, texto: str(r.reto_24h) }] });
+      for (const [key, titulo, line] of PLANES)
+        if (list(r[key]).length) retos.push({ id: key, titulo, items: list(r[key]).map((x, j) => ({ id: `${id}:${key}:${j}`, texto: line(x ?? {}) })) });
+      return {
+        id,
+        titulo: str(m?.titulo),
+        ideas: texts(m?.conceptos_clave),
+        frases: texts(m?.frases_utiles),
+        retos,
+        formulas: list(m?.formulas).map((f) => ({
+          nombre: str(f?.nombre),
+          contexto: str(f?.contexto),
+          pasos: list(f?.pasos).length ? list(f.pasos).map((p) => `${str(p?.etiqueta)}: ${str(p?.descripcion)}`) : texts(f?.["peldaños"])
+        }))
+      };
+    });
+    if (!modulos.length || modulos.some((m) => !m.titulo)) throw new Error("Curso no válido");
+    return { titulo: str(d.curso) || "Mi curso", modulos };
+  }
+
   // src/data.ts
   var uid = () => Math.random().toString(36).slice(2, 10);
   var emptyDB = () => ({
@@ -142,46 +176,46 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     con_pistas: "ayuda",
     no_recuperado: "fallo"
   };
-  var str = (v) => typeof v === "string" ? v.trim() : "";
+  var str2 = (v) => typeof v === "string" ? v.trim() : "";
   function applyTool(db2, name, args, today = day()) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     switch (name) {
       case "registrar_palabra": {
-        const word = str(args.palabra).toLowerCase();
-        const result = str(args.resultado);
+        const word = str2(args.palabra).toLowerCase();
+        const result = str2(args.resultado);
         if (!word || !["espontanea", "con_pista", "no_recuperada"].includes(result)) return "datos no válidos";
         let w = db2.words.find((x) => x.word === word);
         if (!w) {
-          w = { id: uid(), word, meaning: str(args.significado), context: str(args.contexto), created: now, attempts: [], ...newReview(today) };
+          w = { id: uid(), word, meaning: str2(args.significado), context: str2(args.contexto), created: now, attempts: [], ...newReview(today) };
           db2.words.push(w);
         } else Object.assign(w, review(w, GRADE[result], today));
         w.attempts.push({ date: today, result, hint: Number(args.nivel_pista) || 0 });
         return "guardada";
       }
       case "registrar_comodin":
-        db2.vague.push({ date: now, expression: str(args.expresion), sentence: str(args.frase) });
+        db2.vague.push({ date: now, expression: str2(args.expresion), sentence: str2(args.frase) });
         return "guardado";
       case "registrar_recuerdo": {
-        const m = db2.moments.find((x) => x.id === str(args.momento_id));
-        const result = str(args.resultado);
+        const m = db2.moments.find((x) => x.id === str2(args.momento_id));
+        const result = str2(args.resultado);
         if (!m || !GRADE[result]) return "recuerdo o resultado desconocido";
         Object.assign(m, review(m, GRADE[result], today));
-        m.attempts.push({ date: today, result, note: str(args.detalles) });
+        m.attempts.push({ date: today, result, note: str2(args.detalles) });
         return "guardado";
       }
       case "registrar_momento":
-        if (!str(args.texto)) return "vacío";
-        db2.moments.push({ id: uid(), created: now, text: str(args.texto), source: "sesion", attempts: [], ...newReview(today) });
+        if (!str2(args.texto)) return "vacío";
+        db2.moments.push({ id: uid(), created: now, text: str2(args.texto), source: "sesion", attempts: [], ...newReview(today) });
         return "guardado";
       case "registrar_ejercicio": {
         if (!Array.isArray(args.presentado) || !Array.isArray(args.recordado) || !args.presentado.length) return "datos no válidos";
         const { correct, total } = scoreSequence(args.presentado, args.recordado);
-        db2.exercises.push({ date: now, type: str(args.tipo), correct, total, level: db2.level });
+        db2.exercises.push({ date: now, type: str2(args.tipo), correct, total, level: db2.level });
         db2.level = nextLevel(db2.level, correct, total);
         return `${correct}/${total} correctos en orden; nuevo nivel ${db2.level}, usa ${db2.level + 2} elementos`;
       }
       case "registrar_observacion":
-        db2.notes.push({ date: now, area: str(args.area), note: str(args.nota) });
+        db2.notes.push({ date: now, area: str2(args.area), note: str2(args.nota) });
         return "guardada";
       default:
         return "función desconocida";
@@ -205,7 +239,12 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     const d = JSON.parse(json);
     const lists = ["words", "moments", "exercises", "notes", "vague", "sessions"];
     if (d?.version !== 1 || !d.settings || !lists.every((k) => Array.isArray(d[k]))) throw new Error("Copia no válida");
-    return { ...emptyDB(), ...d };
+    const out = { ...emptyDB(), ...d };
+    if (out.curso) {
+      if (typeof out.curso.at !== "number") throw new Error("Copia no válida");
+      if (out.curso.data !== null) parseCurso(out.curso.data);
+    }
+    return out;
   }
 
   // src/metrics.ts
@@ -425,6 +464,11 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
       sessions: union(a.sessions, b.sessions, (s2) => s2.id, (x, y) => ({ ...top(x, y, (s2) => [s2.seconds, s2.transcript.length]), completed: x.completed || y.completed }), (s2) => s2.date),
       confidence: bag(a.confidence ?? [], b.confidence ?? [])
     };
+    if (a.curso || b.curso) out.curso = top(a.curso ?? { at: -1 }, b.curso ?? { at: -1 }, (c) => [c.at, c.data ? 1 : 0]);
+    if (a.retos || b.retos) {
+      out.retos = { ...a.retos };
+      for (const [k, v] of Object.entries(b.retos ?? {})) out.retos[k] = out.retos[k] ? top(out.retos[k], v, (r) => [r.at]) : v;
+    }
     return applyRetention(JSON.parse(JSON.stringify(out)));
   }
   var merge = (a, b) => ({
@@ -981,6 +1025,7 @@ Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una �
   <button class="primary big" data-go="entrenar">🎙 ${unfinished() ? "SEGUIR LA CONVERSACIÓN" : "CONVERSAR CON MI ENTRENADOR"}</button>
   <button class="big" data-go="valor">RETOS PARA HABLAR CON SEGURIDAD</button>
   
+  <button class="big" data-go="carisma">CARISMA: APRENDER Y RETOS</button>
   <button class="big" data-go="momento">＋ GUARDAR UN MOMENTO</button>
   <button class="card" data-go="diario">${dueItems(db.moments).length} recuerdos por recuperar</button>
   <button class="card" data-go="palabras">${w.wordsDue} palabras por repasar</button><p class="muted" id="sync" role="status">${esc(config() ? syncState : "")}</p>`;
@@ -1195,8 +1240,8 @@ ${text}`);
   ${LEVELS.map(([n], i) => `<button class="card" data-level="${i}" ${i === next ? 'aria-current="page"' : ""}>${i + 1}. ${n}</button>`).join("")}
   <h3>Tus intentos</h3>${tries().slice(-8).reverse().map((x) => `<p>${fecha(x.date)} · nivel ${x.level + 1}: ${x.seconds} s, ${x.wpm} palabras/min, ${x.fillers} muletillas · nervios ${x.before} → ${x.after}</p>`).join("") || '<p class="muted">Aún no hay ninguno.</p>'}</section>`;
     document.querySelectorAll("[data-level]").forEach((b) => b.onclick = () => {
-      const level = +b.dataset.level, list = LEVELS[level][1];
-      attempt(level, list[tries().filter((x) => x.level === level).length % list.length]);
+      const level = +b.dataset.level, list2 = LEVELS[level][1];
+      attempt(level, list2[tries().filter((x) => x.level === level).length % list2.length]);
     });
   }
   function attempt(level, prompt) {
@@ -1233,12 +1278,65 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       }
     };
   }
+  var curso = () => {
+    try {
+      return db.curso?.data ? parseCurso(db.curso.data) : null;
+    } catch {
+      return null;
+    }
+  };
+  var items = (l) => `<ul>${l.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  function carisma() {
+    const c = curso();
+    $("#main").innerHTML = `<h2>Carisma</h2>${c ? `<p>${esc(c.titulo)}</p>
+  <button class="primary big" data-go="aprender">APRENDER</button><button class="big" data-go="retos">RETOS</button>` : "<p>Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.</p>"}
+  <label>${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>
+  ${c ? '<button class="danger" id="cdel">Quitar el curso</button>' : ""}`;
+    $("#cfile").onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        if (f.size > 2e5) throw new Error("grande");
+        const data = JSON.parse(await f.text());
+        parseCurso(data);
+        db.curso = { at: Date.now(), data };
+        save(true);
+        carisma();
+        note("Curso cargado.");
+      } catch {
+        note("Ese archivo no es el del curso. No se ha cambiado nada.");
+      }
+    };
+    if (c) $("#cdel").onclick = () => twice($("#cdel"), () => {
+      db.curso = { at: Date.now(), data: null };
+      save(true);
+      carisma();
+    });
+  }
+  function learn() {
+    const c = curso();
+    if (!c) return carisma();
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Aprender</h2>${c.modulos.map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
+  <h3>Ideas clave</h3>${items(m.ideas)}${m.formulas.map((f) => `<h3>${esc(f.nombre)}</h3>${f.contexto ? `<p class="muted">${esc(f.contexto)}</p>` : ""}${items(f.pasos)}`).join("")}
+  ${m.frases.length ? `<h3>Frases útiles</h3>${items(m.frases)}` : ""}</details>`).join("")}`;
+  }
+  function challenges() {
+    const c = curso();
+    if (!c) return carisma();
+    const done = (id) => db.retos?.[id]?.v;
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Retos</h2>${c.modulos.filter((m) => m.retos.length).map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
+  ${m.retos.map((r) => `<h3>${esc(r.titulo)}</h3>${r.items.map((i) => `<label class="check"><input type="checkbox" data-reto="${esc(i.id)}" ${done(i.id) ? "checked" : ""}>${esc(i.texto)}</label>`).join("")}`).join("")}</details>`).join("")}`;
+    document.querySelectorAll("[data-reto]").forEach((b) => b.onchange = () => {
+      (db.retos ??= {})[b.dataset.reto] = { v: b.checked, at: Date.now() };
+      save(true);
+    });
+  }
   function twice(b, action) {
     if (b.dataset.sure) return action();
     b.dataset.sure = "1";
     b.textContent = "Toca otra vez para confirmar";
   }
-  var VIEWS = { valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
+  var VIEWS = { carisma, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
   function go(v) {
     stopMic();
     hush();
@@ -1258,10 +1356,10 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       range = +t.dataset.range;
       progress();
     } else twice(t, () => {
-      const [list, id] = t.dataset.del.split(":");
-      const item = db[list].find((x) => x.id === id);
-      if (item) (db.deleted ??= {})[`${list}:${list === "words" ? item.word : item.id}`] = (/* @__PURE__ */ new Date()).toISOString();
-      db[list] = db[list].filter((x) => x.id !== id);
+      const [list2, id] = t.dataset.del.split(":");
+      const item = db[list2].find((x) => x.id === id);
+      if (item) (db.deleted ??= {})[`${list2}:${list2 === "words" ? item.word : item.id}`] = (/* @__PURE__ */ new Date()).toISOString();
+      db[list2] = db[list2].filter((x) => x.id !== id);
       save(true);
       go(view);
     });
