@@ -32,3 +32,4 @@ progress{width:100%;accent-color:var(--accent)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 [hidden]{display:none!important}textarea,input:not([type=checkbox]),select{display:block;width:100%;margin:.3rem 0 .6rem}button{margin-right:.3rem}
 #note{position:fixed;bottom:3.8rem;left:1rem;right:1rem;margin:0;background:var(--bg)}#note:empty{display:none}.card.error{color:#ffb4a8}
+button.orb{display:grid;font-size:3rem;padding:0;margin:1.2rem auto}

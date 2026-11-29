@@ -305,8 +305,8 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     const data = await r.json().catch(() => ({}));
     return { status: r.status, ok: r.ok, data };
   }
-  var fail = (status) => new Friendly(
-    status === 401 ? "Groq no acepta tu clave. Cámbiala en Ajustes." : status === 429 ? "Cupo gratuito de Groq agotado por ahora. Espera un minuto; si sigue, mañana." : `Groq no ha podido responder (error ${status}).`
+  var fail = (status2) => new Friendly(
+    status2 === 401 ? "Groq no acepta tu clave. Cámbiala en Ajustes." : status2 === 429 ? "Cupo gratuito de Groq agotado por ahora. Espera un minuto; si sigue, mañana." : `Groq no ha podido responder (error ${status2}).`
   );
   async function checkKey(key) {
     const k = key.trim();
@@ -314,10 +314,10 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     const r = await call("/models", k);
     if (!r.ok) throw fail(r.status);
   }
-  async function transcribe(audio) {
+  async function transcribe(audio2) {
     const form = new FormData();
-    const ext = audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : "webm";
-    form.append("file", audio, `voz.${ext}`);
+    const ext = audio2.type.includes("mp4") ? "mp4" : audio2.type.includes("ogg") ? "ogg" : "webm";
+    form.append("file", audio2, `voz.${ext}`);
     form.append("model", "whisper-large-v3-turbo");
     form.append("language", "es");
     const r = await call("/audio/transcriptions", getKey(), { method: "POST", body: form });
@@ -372,7 +372,7 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
   var mmss = (s2) => `${Math.floor(s2 / 60)}:${String(Math.floor(s2 % 60)).padStart(2, "0")}`;
   var fecha = (s2) => new Date(s2).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
   var db = emptyDB();
-  var prefs = { voice: true, auto: true };
+  var prefs = { voice: true, pause: 3.5 };
   var view = "inicio";
   var LOCAL = "mente-activa:db";
   var PREFS = "mente-activa:prefs";
@@ -399,18 +399,6 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     else saveTimer = window.setTimeout(flush, 1500);
   }
   var listening = false;
-  function speak(text) {
-    if (!prefs.voice || listening) return;
-    try {
-      speechSynthesis.cancel();
-      for (const part of text.match(/[^.!?…]+[.!?…]*/g) ?? [text]) {
-        const u = new SpeechSynthesisUtterance(part.trim());
-        u.lang = "es-ES";
-        speechSynthesis.speak(u);
-      }
-    } catch {
-    }
-  }
   function hush() {
     try {
       speechSynthesis.cancel();
@@ -485,161 +473,265 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     listening = false;
     rec?.stop(false);
   }
+  var audio = null;
+  var ear = null;
+  var awake = null;
+  function say(text) {
+    return new Promise((resolve) => {
+      if (!prefs.voice) return void setTimeout(resolve, 1500);
+      let guard = 0;
+      const end = () => {
+        clearTimeout(guard);
+        resolve();
+      };
+      guard = window.setTimeout(end, 4e3 + text.length * 110);
+      try {
+        speechSynthesis.cancel();
+        const parts = text.match(/[^.!?…]+[.!?…]*/g) ?? [text];
+        parts.forEach((part, i) => {
+          const u = new SpeechSynthesisUtterance(part.trim());
+          u.lang = "es-ES";
+          if (i === parts.length - 1) u.onend = end;
+          u.onerror = end;
+          speechSynthesis.speak(u);
+        });
+      } catch {
+        end();
+      }
+    });
+  }
+  async function hear(onVoice) {
+    let cancelled = false;
+    ear = () => {
+      cancelled = true;
+    };
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const release = () => stream.getTracks().forEach((x) => x.stop());
+    if (cancelled) {
+      release();
+      return null;
+    }
+    const source = audio.createMediaStreamSource(stream), meter = audio.createAnalyser();
+    meter.fftSize = 2048;
+    source.connect(meter);
+    const data = new Float32Array(meter.fftSize), media = new MediaRecorder(stream), chunks = [];
+    media.ondataavailable = (e) => chunks.push(e.data);
+    media.start();
+    return new Promise((resolve) => {
+      const start = Date.now();
+      let floor = 0.02, loud = 0, first = 0, last = 0;
+      const finish = (result) => {
+        clearInterval(tick);
+        ear = null;
+        media.onstop = () => {
+          release();
+          source.disconnect();
+          resolve(result === "voz" ? { blob: new Blob(chunks, { type: media.mimeType }), seconds: Math.max(1, (last - first) / 1e3) } : result === "silencio" ? "silencio" : null);
+        };
+        media.stop();
+      };
+      const tick = window.setInterval(() => {
+        meter.getFloatTimeDomainData(data);
+        const level = Math.sqrt(data.reduce((s2, x) => s2 + x * x, 0) / data.length), now = Date.now();
+        floor = level < floor ? level : floor * 1.003;
+        if (level > Math.min(0.08, Math.max(0.015, floor * 3))) {
+          if (++loud >= 3) {
+            if (!first) {
+              first = now;
+              onVoice();
+            }
+            last = now;
+          }
+        } else loud = 0;
+        if (first && (now - last >= prefs.pause * 1e3 || now - first >= 15e4)) finish("voz");
+        else if (!first && now - start >= 6e4) finish("silencio");
+      }, 100);
+      ear = (send) => finish(send && first ? "voz" : "cancelar");
+    });
+  }
   var ses;
   var plan;
   var active = false;
-  var busy = false;
+  var run = 0;
   var ticker = 0;
   var ctl = null;
   var log = [];
+  var retry = "";
   var unfinished = () => db.sessions.find((s2) => !s2.completed && s2.seconds >= 30 && Date.now() - Date.parse(s2.date) < 864e5);
-  async function turn(extra = "") {
-    if (busy) return;
-    busy = true;
+  function status(text, css = "") {
+    $("#state").textContent = text;
+    $("#orb").className = "orb " + css;
+  }
+  async function think(extra) {
     ctl = new AbortController();
     const mine = ses, p = plan[mine.phase];
-    const state = $("#state");
-    state.textContent = "pensando…";
-    $("#err").textContent = "";
     const history = mine.transcript.slice(-10).map((t) => `${t.who === "yo" ? "Usuario" : "Tú"}: ${t.text}`).join("\n");
     const prompt = `${coachInstructions(db)}
 
-CANAL: recibes texto dictado o escrito. No evalúes pronunciación; si algo parece error de transcripción, pregunta.
+CANAL: conversación hablada; recibes la transcripción. No evalúes pronunciación; si algo parece error de transcripción, pregunta.
 YA REGISTRADO EN ESTA SESIÓN (no lo repitas): ${log.join("; ") || "nada"}
 CONVERSACIÓN:
 ${history || "(empieza ahora: saluda en una frase)"}
 
 Fase actual: ${p.title}. ${p.goal} ${extra}
 Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una única pregunta.`;
+    const text = await askGroq(prompt, {
+      signal: ctl.signal,
+      tools: TOOLS,
+      onTool: (name, input) => {
+        const r = applyTool(db, name, input);
+        log.push(`${name} ${JSON.stringify(input).slice(0, 120)}`);
+        save();
+        return r;
+      }
+    });
+    mine.transcript.push({ who: "ia", text });
+    save();
+    return text;
+  }
+  async function converse(me) {
+    const alive = () => me === run && active;
     try {
-      const text = await askGroq(prompt, {
-        signal: ctl.signal,
-        tools: TOOLS,
-        onTool: (name, input) => {
-          const r = applyTool(db, name, input);
-          log.push(`${name} ${JSON.stringify(input).slice(0, 120)}`);
-          save();
-          return r;
+      let last = ses.transcript.at(-1), reply = last?.who === "ia" ? last.text : "";
+      while (alive()) {
+        if (!reply) {
+          status("pensando…", "pensando");
+          let extra = retry;
+          const i = phaseAt(plan, ses.seconds);
+          if (i !== ses.phase) {
+            ses.phase = i;
+            $("#phase").textContent = plan[i].title;
+            extra = "Acaba de empezar esta fase: enlaza con naturalidad.";
+          }
+          if (ses.completed) extra = "Tiempo cumplido: cierra en dos frases y despídete, sin preguntar.";
+          retry = extra;
+          reply = await think(extra);
+          retry = "";
+          if (!alive()) return;
         }
-      });
-      mine.transcript.push({ who: "ia", text });
-      if (view === "entrenar" && mine === ses) {
-        $("#q").textContent = text;
-        state.textContent = "tu turno";
-        speak(text);
+        $("#q").textContent = reply;
+        status("hablando (toca el círculo para cortar)", "hablando");
+        await say(reply);
+        reply = "";
+        if (!alive()) return;
+        if (ses.completed && ses.transcript.at(-2)?.who === "yo") break;
+        while (alive()) {
+          await new Promise((r) => setTimeout(r, 300));
+          if (!alive()) return;
+          status("te escucho…", "tu-turno");
+          const heard = await hear(() => status("te escucho… (sin prisa)", "escuchando"));
+          if (!alive()) return;
+          if (heard === "silencio") {
+            pause();
+            $("#err").textContent = "No te he oído en un minuto. Toca Seguir cuando quieras.";
+            return;
+          }
+          if (!heard) continue;
+          status("pensando…", "pensando");
+          const text = await transcribe(heard.blob);
+          if (!alive()) return;
+          if (!text) continue;
+          $("#mine").textContent = "Tú: " + text;
+          addUserSpeech(ses, text);
+          ses.speechSeconds += heard.seconds;
+          save();
+          break;
+        }
+      }
+      if (alive()) {
+        pause();
+        status("sesión completada");
+        $("#go").hidden = true;
       }
     } catch (e) {
-      if (e?.name !== "AbortError" && view === "entrenar") {
+      if (alive()) {
         pause();
-        $("#err").textContent = errorText(e);
+        $("#err").textContent = e?.name === "NotAllowedError" || e?.name === "NotFoundError" ? "No puedo usar el micrófono. Revisa el permiso." : errorText(e);
       }
     }
-    busy = false;
-    save();
-  }
-  async function send() {
-    const box = $("#answer");
-    if (!active || busy) return;
-    if (rec) return void rec.stop(true);
-    if (listening) return;
-    const text = box.value.trim();
-    if (!text) return;
-    box.value = "";
-    addUserSpeech(ses, text);
-    save();
-    turn(ses.completed ? "Tiempo cumplido: cierra en dos frases y despídete, sin preguntar." : "");
   }
   function pause() {
     active = false;
+    run++;
     clearInterval(ticker);
     hush();
-    stopMic();
+    ear?.();
     ctl?.abort();
+    awake?.release().catch(() => {
+    });
+    awake = null;
     if (view === "entrenar") {
-      $("#state").textContent = ses.completed ? "sesión completada" : "en pausa";
-      $("#go").hidden = ses.completed;
-      $("#go").textContent = "Reanudar";
-      $("#live").hidden = true;
+      status(ses.completed ? "sesión completada" : "en pausa");
+      $("#go").hidden = false;
+      $("#go").textContent = ses.completed ? "Nueva conversación" : "Seguir";
+      $("#pause").hidden = true;
     }
     save(true);
   }
   function resume() {
     if (!getKey()) return void ($("#err").textContent = "Pon antes tu clave de Groq en Ajustes.");
+    if (ses.completed) return training();
     active = true;
+    $("#err").textContent = "";
     $("#go").hidden = true;
-    $("#live").hidden = false;
+    $("#pause").hidden = false;
     if (!db.sessions.includes(ses)) db.sessions.push(ses);
+    audio ??= new AudioContext();
+    audio.resume();
     try {
       speechSynthesis.speak(new SpeechSynthesisUtterance(""));
     } catch {
     }
-    let last = Date.now(), saved = last;
+    const me = ++run;
+    navigator.wakeLock?.request("screen").then((l) => me === run ? awake = l : l.release()).catch(() => {
+    });
+    let last = Date.now();
     ticker = window.setInterval(() => {
       const now = Date.now(), total = totalSeconds(plan);
       ses.seconds = Math.min(total, ses.seconds + (now - last) / 1e3);
       last = now;
-      const i = phaseAt(plan, ses.seconds);
       $("#clock").textContent = `${mmss(ses.seconds)} / ${mmss(total)}`;
       $("#bar").value = ses.seconds;
-      if (i !== ses.phase && !busy && !listening && !$("#answer").value) {
-        ses.phase = i;
-        $("#phase").textContent = plan[i].title;
-        turn("Acaba de empezar esta fase: enlaza con naturalidad.");
-      }
       if (ses.seconds >= total && !ses.completed) {
         ses.completed = true;
-        clearInterval(ticker);
+        $("#phase").textContent = "Último turno y cierre";
         save(true);
-        $("#phase").textContent = "Tiempo cumplido. Termina tu respuesta y pulsa Finalizar.";
-      }
-      if (now - saved > 2e4) {
-        saved = now;
-        save();
       }
     }, 500);
-    const lastTurn = ses.transcript.at(-1);
-    if (lastTurn?.who === "ia") {
-      $("#q").textContent = lastTurn.text;
-      $("#state").textContent = "tu turno";
-      speak(lastTurn.text);
-    } else turn();
+    converse(me);
   }
   function training() {
     plan = buildPlan(db);
     ses = unfinished() ?? { id: uid(), date: (/* @__PURE__ */ new Date()).toISOString(), seconds: 0, completed: false, phase: 0, speechSeconds: 0, words: 0, fillers: 0, vague: 0, transcript: [] };
     log = [];
+    retry = "";
     const total = totalSeconds(plan);
     $("#main").innerHTML = `<div class="train"><p class="muted" id="phase">${esc(plan[ses.phase].title)}</p>
   <div class="clock" id="clock">${mmss(ses.seconds)} / ${mmss(total)}</div><progress id="bar" max="${total}" value="${ses.seconds}"></progress>
-  <p class="tag" id="state" aria-live="polite">listo</p><p class="question" id="q"></p><p class="error" id="err" role="alert"></p>
-  <button class="primary big" id="go">${ses.seconds ? "Reanudar" : "Empezar"}</button>
-  <div id="live" hidden><textarea id="answer" rows="4" aria-label="Tu respuesta"></textarea>
-  <div class="row"><button id="mic">🎙 Hablar</button><button class="primary" id="send">Enviar</button></div>
-  <div class="row"><button id="again">🔊 Repetir pregunta</button><button id="pause">Pausa</button></div></div>
-  <button id="end" class="link">Finalizar</button></div>`;
+  <button class="orb" id="orb" aria-label="Cortar o enviar ya">🎙</button><p class="tag" id="state" aria-live="polite">listo</p><p class="question" id="q"></p><p class="muted" id="mine"></p><p class="error" id="err" role="alert"></p>
+  <button class="primary big" id="go">Empezar a hablar</button>
+  <button class="big" id="pause" hidden>Pausa</button>
+  <button id="end" class="link">Salir</button></div>`;
     $("#go").onclick = resume;
     $("#pause").onclick = pause;
-    $("#send").onclick = send;
-    $("#again").onclick = () => {
-      const v = prefs.voice;
-      prefs.voice = true;
-      speak($("#q").textContent ?? "");
-      prefs.voice = v;
+    $("#orb").onclick = () => {
+      if (!active) return resume();
+      if (ear) ear(true);
+      else hush();
     };
     $("#end").onclick = () => {
       pause();
       go("inicio");
     };
-    mic($("#mic"), $("#answer"), () => {
-      if (prefs.auto) send();
-    });
+    resume();
   }
   function home() {
     const w = metrics(db, addDays(day(), -6));
     $("#main").innerHTML = `<h1>Hola${db.settings.name ? ", " + esc(db.settings.name) : ""}</h1><p class="muted">Esta semana: ${w.days} días · ${w.minutes} min · ${w.wordsSpontaneous} palabras sin pistas</p>
   ${getKey() ? "" : '<button class="card error" data-go="ajustes">Falta tu clave de Groq. Toca aquí.</button>'}
-  <button class="primary big" data-go="valor">HABLAR CON SEGURIDAD</button>
-  <button class="big" data-go="entrenar">${unfinished() ? "CONTINUAR" : "COMENZAR"} MI ENTRENAMIENTO</button>
+  <button class="primary big" data-go="entrenar">🎙 ${unfinished() ? "SEGUIR LA CONVERSACIÓN" : "CONVERSAR CON MI ENTRENADOR"}</button>
+  <button class="big" data-go="valor">RETOS PARA HABLAR CON SEGURIDAD</button>
+  
   <button class="big" data-go="momento">＋ GUARDAR UN MOMENTO</button>
   <button class="card" data-go="diario">${dueItems(db.moments).length} recuerdos por recuperar</button>
   <button class="card" data-go="palabras">${w.wordsDue} palabras por repasar</button>`;
@@ -731,7 +823,7 @@ ${text}`);
   <p class="muted">${getKey() ? "✓ Clave guardada en este móvil." : "Créala en console.groq.com/keys, solo para esta app y sin añadir tarjeta."} Se guarda sin cifrar: quien use tu móvil desbloqueado podría sacarla. Si sospechas algo, bórrala en Groq.</p>
   <input id="key" type="password" autocomplete="off" aria-label="Clave de Groq" placeholder="gsk_…"><div class="row"><button class="primary" id="keysave">Guardar clave</button>${getKey() ? '<button class="danger" id="keydel">Quitar clave</button>' : ""}</div>
   <h3>Sobre ti</h3><label>Nombre<input id="name" value="${esc(s2.name)}"></label><label>Qué te cuesta al hablar<textarea id="profile" rows="4" maxlength="2000">${esc(s2.profile)}</textarea></label>
-  ${check("voice", "El entrenador habla en voz alta")}${check("auto", "Enviar al pulsar «He terminado»")}
+  ${check("voice", "El entrenador habla en voz alta")}  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
   <label>Conservar transcripciones<select id="keep">${[[0, "No guardar al cerrar"], [7, "7 días"], [30, "30 días"], [365, "1 año"]].map(([v, l]) => `<option value="${v}" ${v === s2.transcriptDays ? "selected" : ""}>${l}</option>`).join("")}</select></label>
   <p class="muted">Tu progreso se guarda solo en este móvil. Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
   <button id="export">Exportar copia</button><label>Importar copia<input id="import" type="file" accept=".json"></label><button class="danger" id="wipe">Borrar todo (también la clave)</button></section>`;
@@ -741,6 +833,7 @@ ${text}`);
     };
     bind("#name", (v) => s2.name = v);
     bind("#profile", (v) => s2.profile = v);
+    bind("#gap", (v) => prefs.pause = +v);
     bind("#keep", (v) => {
       s2.transcriptDays = +v;
       applyRetention(db);
