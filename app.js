@@ -682,7 +682,7 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
   var mmss = (s2) => `${Math.floor(s2 / 60)}:${String(Math.floor(s2 % 60)).padStart(2, "0")}`;
   var fecha = (s2) => new Date(s2).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
   var db = emptyDB();
-  var prefs = { voice: true, pause: 3.5 };
+  var prefs = { voice: true, pause: 3.5, rate: 1.25 };
   var view = "inicio";
   var LOCAL = "mente-activa:db";
   var PREFS = "mente-activa:prefs";
@@ -845,13 +845,14 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
         clearTimeout(guard);
         resolve();
       };
-      guard = window.setTimeout(end, 4e3 + text.length * 110);
+      guard = window.setTimeout(end, 4e3 + text.length * 110 / Math.min(prefs.rate, 1));
       try {
         speechSynthesis.cancel();
         const parts = text.match(/[^.!?…]+[.!?…]*/g) ?? [text];
         parts.forEach((part, i) => {
           const u = new SpeechSynthesisUtterance(part.trim());
           u.lang = "es-ES";
+          u.rate = prefs.rate;
           if (i === parts.length - 1) u.onend = end;
           u.onerror = end;
           speechSynthesis.speak(u);
@@ -1190,7 +1191,8 @@ ${text}`);
   <label>Repositorio privado<input id="repo" value="${DEFAULT_REPO}" autocapitalize="off" autocorrect="off"></label><label>Permiso de GitHub<input id="token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
   <label>Contraseña (12 o más caracteres)<input id="pass" type="password" autocomplete="off"></label><label>Repítela (solo la primera vez)<input id="pass2" type="password" autocomplete="off"></label><button class="primary" id="syncon">Activar sincronización</button><p class="muted" id="sync" role="status"></p>`}
   <h3>Sobre ti</h3><label>Nombre<input id="name" value="${esc(s2.name)}"></label><label>Qué te cuesta al hablar<textarea id="profile" rows="4" maxlength="2000">${esc(s2.profile)}</textarea></label>
-  ${check("voice", "El entrenador habla en voz alta")}  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
+  ${check("voice", "El entrenador habla en voz alta")}  <label>Velocidad de la voz<select id="rate">${[[1, "Normal"], [1.25, "Rápida"], [1.5, "Muy rápida"], [1.75, "La más rápida"]].map(([v, n]) => `<option value="${v}" ${v === prefs.rate ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
   <label>Conservar transcripciones<select id="keep">${[[0, "No guardar al cerrar"], [7, "7 días"], [30, "30 días"], [365, "1 año"]].map(([v, l]) => `<option value="${v}" ${v === s2.transcriptDays ? "selected" : ""}>${l}</option>`).join("")}</select></label>
   <p class="muted">${config() ? "Tu progreso se guarda aquí y, cifrado, en GitHub." : "Tu progreso se guarda solo en este aparato."} Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
   <button id="export">Exportar copia</button><label>Importar copia<input id="import" type="file" accept=".json"></label><button class="danger" id="wipe">Borrar todo de este aparato</button></section>`;
@@ -1208,6 +1210,7 @@ ${text}`);
       stamp();
     });
     bind("#gap", (v) => prefs.pause = +v);
+    bind("#rate", (v) => prefs.rate = +v);
     bind("#keep", (v) => {
       s2.transcriptDays = +v;
       stamp();
