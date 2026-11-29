@@ -144,7 +144,21 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
       };
     });
     if (!modulos.length || modulos.some((m) => !m.titulo)) throw new Error("Curso no válido");
-    return { titulo: str(d.curso) || "Mi curso", modulos };
+    const escenarios = list(d.escenarios).map((e) => ({
+      id: str(e?.id),
+      modulo: str(e?.modulo),
+      area: str(e?.area) || "Otras",
+      titulo: str(e?.titulo),
+      personaje: str(e?.personaje),
+      objetivo: str(e?.objetivo),
+      inicio: str(e?.inicio),
+      insistencia: str(e?.insistencia),
+      empiezaUsuario: e?.empiezaUsuario === true,
+      criterios: texts(e?.criterios),
+      origen: str(e?.origen)
+    }));
+    if (escenarios.some((e) => !e.id || !e.titulo || !e.personaje)) throw new Error("Curso no válido");
+    return { titulo: str(d.curso) || "Mi curso", modulos, instrucciones: texts(d.instrucciones), escenarios };
   }
 
   // src/data.ts
@@ -427,15 +441,15 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
     return [...map.values()].sort((x, y) => cmp([order(x), stable(x)], [order(y), stable(y)]));
   }
   function bag(a, b) {
-    const [base, other] = cmp([a.length, stable(a)], [b.length, stable(b)]) >= 0 ? [a, b] : [b, a];
+    const [base2, other] = cmp([a.length, stable(a)], [b.length, stable(b)]) >= 0 ? [a, b] : [b, a];
     const left = /* @__PURE__ */ new Map();
-    for (const x of base) left.set(stable(x), (left.get(stable(x)) ?? 0) + 1);
+    for (const x of base2) left.set(stable(x), (left.get(stable(x)) ?? 0) + 1);
     const extra = other.filter((x) => {
       const s2 = stable(x), n = left.get(s2) ?? 0;
       if (n) left.set(s2, n - 1);
       return !n;
     });
-    return [...base, ...extra].sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
+    return [...base2, ...extra].sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
   }
   var reviewed = (x) => [x.lastReview ?? "", x.attempts.length, x.stage];
   function mergeDB(a, b) {
@@ -469,12 +483,66 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
       out.retos = { ...a.retos };
       for (const [k, v] of Object.entries(b.retos ?? {})) out.retos[k] = out.retos[k] ? top(out.retos[k], v, (r) => [r.at]) : v;
     }
+    if (a.practicas || b.practicas) out.practicas = bag(a.practicas ?? [], b.practicas ?? []);
     return applyRetention(JSON.parse(JSON.stringify(out)));
   }
   var merge = (a, b) => ({
     db: mergeDB(a.db, b.db),
     groq: { ...top(a.groq, b.groq, (g) => [g.at, g.key ? 1 : 0]) }
   });
+
+  // src/practica.ts
+  var NIVELES = ["Normal", "Difícil", "Límite"];
+  var MAX_TURNOS = 12;
+  var abierto = (hechas2, id, nivel) => nivel === 0 || hechas2.some((p) => p.id === id && p.nivel === nivel - 1 && p.superado);
+  function resumen(m, cortes) {
+    const sum = (f) => m.reduce((s2, x) => s2 + f(x), 0);
+    const seconds = sum((x) => x.seconds), n = Math.max(m.length, 1);
+    const wpm = seconds ? Math.round(sum((x) => x.words) * 60 / seconds) : 0, espera = Math.round(sum((x) => x.wait) / n * 10) / 10, muletillas = sum((x) => x.fillers);
+    const cambio = m.length > 1 && m[0].volume ? Math.round((sum((x) => x.volume) / n / m[0].volume - 1) * 100) : null;
+    const lineas = [
+      `Velocidad: ${wpm} palabras por minuto`,
+      `Espera antes de responder: ${espera} s de media`,
+      `Pausas de más de 1 s mientras hablabas: ${sum((x) => x.pauses)}`,
+      `Muletillas detectadas: ${muletillas} (puede haber más)`,
+      `Veces que has pulsado Interrumpir: ${cortes}`,
+      ...cambio === null ? [] : [`Volumen medio frente a tu primera respuesta: ${cambio >= 0 ? "+" : ""}${cambio} % (orientativo)`]
+    ];
+    return { wpm, espera, muletillas, lineas };
+  }
+  var REGLAS = [
+    'Nivel NORMAL: personaje realista y razonable. Si el usuario comete un error claro, sal del personaje: di "Pausa rápida.", nombra el error en una frase y pide que lo repita.',
+    'Nivel DIFÍCIL: el personaje insiste, pone objeciones, lleva la contraria y corta. Usa "Pausa rápida." solo ante un error grave (agredir o rendirse del todo).',
+    "Nivel LÍMITE: el personaje es muy persistente y cortante, cambia de táctica y presiona. No des ayudas ni salgas del personaje. Si el usuario calla, exígele respuesta."
+  ];
+  function base(c, e, nivel, h) {
+    const formulas = c.modulos.find((m) => m.id === e.modulo)?.formulas.map((f) => `${f.nombre}: ${f.pasos.join(" / ")}`) ?? [];
+    return [
+      ...c.instrucciones,
+      "",
+      `ESCENA: ${e.titulo}`,
+      `PERSONAJE que interpretas: ${e.personaje}`,
+      `Objetivo del usuario: ${e.objetivo}`,
+      ...e.insistencia ? [`Si el usuario se niega, puedes insistir así: ${e.insistencia}`] : [],
+      `Criterios: ${e.criterios.join(" | ")}`,
+      ...formulas,
+      `Dificultad ${NIVELES[nivel]}.`,
+      'LÍMITES SIEMPRE: sin insultos, humillaciones ni contenido sexual. Un "no" se respeta; nunca premies insistir ante un no ni manipular. Si el usuario pide parar o muestra malestar real, sal del personaje y cuídale.',
+      "",
+      "CONVERSACIÓN (transcripción automática con posibles errores; no oyes tono ni volumen ni ves al usuario):",
+      ...h.slice(-8).map((l) => `${l.who.toUpperCase()}: ${l.text}`)
+    ].join("\n");
+  }
+  var pedirTurno = (c, e, nivel, h) => `${base(c, e, nivel, h)}
+
+${REGLAS[nivel]}
+Responde SOLO con lo que dices ahora en voz alta, en español de España, sin formato ni acotaciones, en ${h.length ? "2 o 3 frases como máximo" : "tu primera intervención de la escena"}.`;
+  var pedirCorreccion = (c, e, nivel, h, medidas) => `${base(c, e, nivel, h)}
+
+La escena ha terminado. Ahora eres el entrenador. Medidas aproximadas de la app: ${medidas.join("; ")}.
+Corrige en texto plano y breve: una cosa bien hecha; cada criterio como "cumplido", "no cumplido" o "no evaluable" (tono, volumen y mirada son no evaluables), con la frase que lo demuestra; una sola cosa que cambiar con un ejemplo. ${nivel === 2 ? "Sé muy exigente y directo, sin adornos, sin humillar." : ""}
+La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objetivo, o "RESULTADO: REPETIR".`;
+  var superado = (texto) => /RESULTADO:\s*SUPERADO[\s.*]*$/i.test(texto.trim());
 
   // src/sync.ts
   var CFG = "mente-activa:sync";
@@ -515,8 +583,8 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
   };
   var bytes = (s2) => Uint8Array.from(atob(s2.replace(/\s/g, "")), (c) => c.charCodeAt(0));
   async function derive(password, salt) {
-    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password.normalize()), "PBKDF2", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes(salt), iterations: ITERATIONS }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const base2 = await crypto.subtle.importKey("raw", new TextEncoder().encode(password.normalize()), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes(salt), iterations: ITERATIONS }, base2, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
   }
   async function seal(p, key, salt) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -793,12 +861,12 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
       }
     });
   }
-  async function hear(onVoice) {
+  async function hear(onVoice, o = {}) {
     let cancelled = false;
     ear = () => {
       cancelled = true;
     };
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: o.agc ?? true } });
     const release = () => stream.getTracks().forEach((x) => x.stop());
     if (cancelled) {
       release();
@@ -812,14 +880,14 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
     media.start();
     return new Promise((resolve) => {
       const start = Date.now();
-      let floor = 0.02, loud = 0, first = 0, last = 0;
+      let floor = 0.02, loud = 0, first = 0, last = 0, pauses = 0, sum = 0, n = 0;
       const finish = (result) => {
         clearInterval(tick);
         ear = null;
         media.onstop = () => {
           release();
           source.disconnect();
-          resolve(result === "voz" ? { blob: new Blob(chunks, { type: media.mimeType }), seconds: Math.max(1, (last - first) / 1e3) } : result === "silencio" ? "silencio" : null);
+          resolve(result === "voz" ? { blob: new Blob(chunks, { type: media.mimeType }), seconds: Math.max(1, (last - first) / 1e3), wait: Math.max(0, (first - start) / 1e3 - 0.2), pauses, volume: sum / Math.max(n, 1) } : result === "silencio" ? "silencio" : null);
         };
         media.stop();
       };
@@ -832,12 +900,14 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
             if (!first) {
               first = now;
               onVoice();
-            }
+            } else if (now - last >= 1300) pauses++;
             last = now;
+            sum += level;
+            n++;
           }
         } else loud = 0;
         if (first && (now - last >= prefs.pause * 1e3 || now - first >= 15e4)) finish("voz");
-        else if (!first && now - start >= 6e4) finish("silencio");
+        else if (!first && now - start >= (o.maxWait ?? 6e4)) finish("silencio");
       }, 100);
       ear = (send) => finish(send && first ? "voz" : "cancelar");
     });
@@ -1289,7 +1359,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   function carisma() {
     const c = curso();
     $("#main").innerHTML = `<h2>Carisma</h2>${c ? `<p>${esc(c.titulo)}</p>
-  <button class="primary big" data-go="aprender">APRENDER</button><button class="big" data-go="retos">RETOS</button>` : "<p>Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.</p>"}
+  <button class="primary big" data-go="practicar">PRACTICAR HABLANDO</button><button class="big" data-go="aprender">APRENDER</button><button class="big" data-go="retos">RETOS</button>` : "<p>Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.</p>"}
   <label>${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>
   ${c ? '<button class="danger" id="cdel">Quitar el curso</button>' : ""}`;
     $("#cfile").onchange = async (e) => {
@@ -1331,13 +1401,218 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       save(true);
     });
   }
+  var esc_ = null;
+  var turno = 0;
+  var saltar = null;
+  var corte = null;
+  var videoUrl = "";
+  var hechas = () => db.practicas ?? [];
+  function detener() {
+    turno++;
+    saltar?.();
+    saltar = null;
+    hush();
+    ear?.();
+    corte?.abort();
+    awake?.release().catch(() => {
+    });
+    awake = null;
+  }
+  function apagarCamara() {
+    const s2 = esc_;
+    if (!s2?.camara) return Promise.resolve();
+    const cam = s2.camara, v = s2.video;
+    s2.camara = null;
+    s2.video = null;
+    return new Promise((r) => {
+      const end = () => {
+        cam.getTracks().forEach((t) => t.stop());
+        r();
+      };
+      v.onstop = end;
+      v.state === "inactive" ? end() : v.stop();
+    });
+  }
+  function cerrarEscena() {
+    if (esc_) {
+      detener();
+      void apagarCamara();
+      esc_ = null;
+    }
+    if (videoUrl) {
+      URL.revokeObjectURL(videoUrl);
+      videoUrl = "";
+    }
+  }
+  function practice() {
+    const c = curso();
+    if (!c) return carisma();
+    const areas = [...new Set(c.escenarios.map((e) => e.area))];
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Practicar</h2>${areas.length ? "" : "<p>Tu archivo del curso no trae escenas. Carga la versión nueva.</p>"}${areas.map((a) => `<h3>${esc(a)}</h3>${c.escenarios.filter((e) => e.area === a).map((e) => `<button class="card" data-scene="${esc(e.id)}">${esc(e.titulo)}<small>${NIVELES.filter((_, n) => hechas().some((p) => p.id === e.id && p.nivel === n && p.superado)).map((n) => "✓ " + n).join(" · ") || "Sin superar"}${e.origen ? " · " + esc(e.origen) : ""}</small></button>`).join("")}`).join("")}`;
+    document.querySelectorAll("[data-scene]").forEach((b) => b.onclick = () => intro(c, c.escenarios.find((e) => e.id === b.dataset.scene)));
+  }
+  function intro(c, e) {
+    cerrarEscena();
+    note("");
+    $("#main").innerHTML = `<button class="link" data-go="practicar">← Volver</button><h2>${esc(e.titulo)}</h2><p><b>Objetivo:</b> ${esc(e.objetivo)}</p><p class="muted">El personaje: ${esc(e.personaje)}</p>${items(e.criterios)}
+  ${e.empiezaUsuario ? "<p><b>Empiezas tú.</b></p>" : ""}<label class="check"><input type="checkbox" id="cam">Grabar vídeo para verme (no se envía ni se guarda)</label>
+  <p class="muted">Elige nivel. Se abre el siguiente cuando superas el anterior. En todos hay botón Parar.</p>
+  ${NIVELES.map((n, i) => `<button class="big ${i ? "" : "primary"}" data-nivel="${i}" ${abierto(hechas(), e.id, i) ? "" : "disabled"}>${n.toUpperCase()}</button>`).join("")}`;
+    scrollTo(0, 0);
+    document.querySelectorAll("[data-nivel]").forEach((b) => b.onclick = () => empezar(c, e, +b.dataset.nivel, $("#cam").checked));
+  }
+  async function empezar(c, e, nivel, grabar) {
+    if (!getKey()) return note("Pon antes tu clave de Groq en Ajustes.");
+    cerrarEscena();
+    stopMic();
+    note("");
+    audio ??= new AudioContext();
+    audio.resume();
+    try {
+      speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    } catch {
+    }
+    const s2 = esc_ = { c, e, nivel, h: [], m: [], cortes: 0, camara: null, video: null, trozos: [] };
+    view = "escena";
+    $("nav").hidden = true;
+    $("#main").innerHTML = `<section class="train"><p class="muted">${esc(e.titulo)} · ${NIVELES[nivel]}</p>${nivel < 2 ? `<p>${esc(e.objetivo)}</p>` : ""}
+  <video id="self" muted playsinline autoplay hidden></video><p id="pstate" role="status">preparando…</p><p class="question" id="pq" ${nivel === 2 && prefs.voice ? "hidden" : ""}></p><p class="muted" id="mine"></p><p class="error" id="perr"></p>
+  <button class="primary big" id="cut" hidden>✋ INTERRUMPIR</button><button class="big" id="send" hidden>He terminado de hablar</button>
+  <button class="big" id="goon" hidden>Seguir</button><button class="big" id="fin">Terminar y corregir</button><button class="big danger" id="halt">■ PARAR</button></section>`;
+    scrollTo(0, 0);
+    $("#cut").onclick = () => {
+      s2.cortes++;
+      hush();
+      saltar?.();
+    };
+    $("#send").onclick = () => ear?.(true);
+    $("#goon").onclick = () => jugar(s2);
+    $("#fin").onclick = () => {
+      if ($("#send").hidden) return void corregir(s2);
+      s2.fin = true;
+      ear?.(true);
+    };
+    $("#halt").onclick = () => go("practicar");
+    if (grabar) {
+      try {
+        const cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
+        if (esc_ !== s2) return cam.getTracks().forEach((t) => t.stop());
+        s2.camara = cam;
+        s2.video = new MediaRecorder(cam);
+        s2.video.ondataavailable = (ev) => s2.trozos.push(ev.data);
+        s2.video.start();
+        const v = $("#self");
+        v.srcObject = new MediaStream(cam.getVideoTracks());
+        v.hidden = false;
+      } catch {
+        note("No puedo usar la cámara. Sigues sin vídeo.");
+      }
+    }
+    if (esc_ === s2) jugar(s2);
+  }
+  function enPausa(text) {
+    detener();
+    $("#pstate").textContent = "en pausa";
+    $("#perr").textContent = text;
+    $("#goon").hidden = false;
+    $("#cut").hidden = true;
+    $("#send").hidden = true;
+  }
+  async function jugar(s2) {
+    detener();
+    const me = turno, alive = () => me === turno && esc_ === s2;
+    corte = new AbortController();
+    $("#goon").hidden = true;
+    $("#perr").textContent = "";
+    navigator.wakeLock?.request("screen").then((l) => alive() ? awake = l : l.release()).catch(() => {
+    });
+    let silencios = 0;
+    try {
+      while (alive()) {
+        const last = s2.h.at(-1), mios = s2.h.filter((l) => l.who === "usuario").length;
+        if (last?.who !== "personaje" && !(s2.e.empiezaUsuario && !last)) {
+          if (mios >= MAX_TURNOS) return void corregir(s2);
+          $("#pstate").textContent = "pensando…";
+          const text2 = !last && s2.e.inicio ? s2.e.inicio : await askGroq(pedirTurno(s2.c, s2.e, s2.nivel, s2.h), { signal: corte.signal });
+          if (!alive()) return;
+          s2.h.push({ who: "personaje", text: text2 });
+          $("#pq").textContent = text2;
+          $("#pstate").textContent = "habla el personaje";
+          $("#cut").hidden = false;
+          await Promise.race([say(text2), new Promise((r) => saltar = r)]);
+          if (!alive()) return;
+          $("#cut").hidden = true;
+          continue;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+        if (!alive()) return;
+        $("#pstate").textContent = "te toca: habla";
+        $("#send").hidden = false;
+        const heard = await hear(() => $("#pstate").textContent = "te escucho…", { maxWait: s2.nivel === 2 ? 8e3 : 6e4, agc: false });
+        if (!alive()) return;
+        $("#send").hidden = true;
+        if (heard === "silencio") {
+          if (s2.nivel < 2 || ++silencios > 1) return enPausa("No te he oído. Toca Seguir cuando quieras.");
+          s2.h.push({ who: "usuario", text: "(se queda en silencio)" });
+          continue;
+        }
+        if (!heard) {
+          if (s2.fin) return void corregir(s2);
+          continue;
+        }
+        $("#pstate").textContent = "pensando…";
+        const text = await transcribe(heard.blob);
+        if (!alive()) return;
+        if (!text) continue;
+        silencios = 0;
+        s2.h.push({ who: "usuario", text });
+        $("#mine").textContent = "Tú: " + text;
+        s2.m.push({ words: countWords(text), fillers: countFillers(text), seconds: heard.seconds, wait: heard.wait + 0.3, pauses: heard.pauses, volume: heard.volume });
+        if (s2.fin) return void corregir(s2);
+      }
+    } catch (e) {
+      if (alive()) enPausa(e?.name === "NotAllowedError" || e?.name === "NotFoundError" ? "No puedo usar el micrófono. Revisa el permiso." : errorText(e));
+    }
+  }
+  async function corregir(s2) {
+    detener();
+    if (!s2.m.length) {
+      go("practicar");
+      return note("No hay nada que corregir: aún no habías hablado.");
+    }
+    const me = turno, r = resumen(s2.m, s2.cortes);
+    await apagarCamara();
+    if (me !== turno || esc_ !== s2) return;
+    if (!videoUrl && s2.trozos.length) videoUrl = URL.createObjectURL(new Blob(s2.trozos, { type: s2.trozos[0].type }));
+    $("#main").innerHTML = `<section><h2>Corrección</h2><p class="muted">${esc(s2.e.titulo)} · ${NIVELES[s2.nivel]}</p><h3>Tu forma de hablar (aproximado)</h3>${items(r.lineas)}
+  ${videoUrl ? `<h3>Verte</h3><p class="muted">Mira tu mirada, postura y gestos. Se borra al salir.</p><video src="${videoUrl}" controls playsinline></video>` : ""}
+  <h3>El entrenador</h3><p class="pre" id="fb" role="status">Pensando…</p><button id="retry" hidden>Reintentar</button><button class="primary big" id="again">Repetir la escena</button><button class="big" data-go="practicar">Otra escena</button></section>`;
+    scrollTo(0, 0);
+    $("#again").onclick = () => intro(s2.c, s2.e);
+    $("#retry").onclick = () => corregir(s2);
+    corte = new AbortController();
+    try {
+      const text = await askGroq(pedirCorreccion(s2.c, s2.e, s2.nivel, s2.h, r.lineas), { signal: corte.signal });
+      if (me !== turno || esc_ !== s2) return;
+      const ok = superado(text);
+      (db.practicas ??= []).push({ date: (/* @__PURE__ */ new Date()).toISOString(), id: s2.e.id, nivel: s2.nivel, superado: ok, turnos: s2.m.length, wpm: r.wpm, espera: r.espera, muletillas: r.muletillas });
+      save(true);
+      $("#fb").textContent = text;
+    } catch (e) {
+      if (me === turno && esc_ === s2) {
+        $("#fb").textContent = errorText(e);
+        $("#retry").hidden = false;
+      }
+    }
+  }
   function twice(b, action) {
     if (b.dataset.sure) return action();
     b.dataset.sure = "1";
     b.textContent = "Toca otra vez para confirmar";
   }
-  var VIEWS = { carisma, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
+  var VIEWS = { practicar: practice, carisma, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
   function go(v) {
+    cerrarEscena();
     stopMic();
     hush();
     view = v;
@@ -1368,6 +1643,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     if (document.hidden) {
       if (active) pause();
       else save(true);
+      if (esc_ && view === "escena" && document.querySelector("#goon")) enPausa("Pausado al salir de la pantalla.");
     }
     syncNow();
   });
