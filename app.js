@@ -289,8 +289,14 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
       return "";
     }
   };
-  var setKey = (v) => {
+  var getKeyAt = () => Number(localStorage.getItem(KEY + "-at")) || 0;
+  var setKey = (v, at = Date.now()) => {
     v.trim() ? localStorage.setItem(KEY, v.trim()) : localStorage.removeItem(KEY);
+    localStorage.setItem(KEY + "-at", String(at));
+  };
+  var forgetKey = () => {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(KEY + "-at");
   };
   var Friendly = class extends Error {
   };
@@ -366,6 +372,198 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     throw new Friendly("Groq no ha completado la respuesta. Inténtalo de nuevo.");
   }
 
+  // src/merge.ts
+  var stable = (x) => JSON.stringify(x, (_, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
+  var cmp = (a, b) => {
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
+    return 0;
+  };
+  var top = (x, y, score) => cmp([...score(x), stable(x)], [...score(y), stable(y)]) >= 0 ? x : y;
+  function union(a, b, key, join, order) {
+    const map = /* @__PURE__ */ new Map();
+    for (const x of [...a, ...b]) {
+      const k = key(x), old = map.get(k);
+      map.set(k, old ? join(old, x) : x);
+    }
+    return [...map.values()].sort((x, y) => cmp([order(x), stable(x)], [order(y), stable(y)]));
+  }
+  function bag(a, b) {
+    const [base, other] = cmp([a.length, stable(a)], [b.length, stable(b)]) >= 0 ? [a, b] : [b, a];
+    const left = /* @__PURE__ */ new Map();
+    for (const x of base) left.set(stable(x), (left.get(stable(x)) ?? 0) + 1);
+    const extra = other.filter((x) => {
+      const s2 = stable(x), n = left.get(s2) ?? 0;
+      if (n) left.set(s2, n - 1);
+      return !n;
+    });
+    return [...base, ...extra].sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
+  }
+  var reviewed = (x) => [x.lastReview ?? "", x.attempts.length, x.stage];
+  function mergeDB(a, b) {
+    const deleted = { ...a.deleted };
+    for (const [k, v] of Object.entries(b.deleted ?? {})) if (!deleted[k] || v > deleted[k]) deleted[k] = v;
+    const alive = (k, x) => !deleted[k] || x.created > deleted[k];
+    const newest = top(a, b, (d) => [d.settingsAt ?? 0, d.settings.name || d.settings.profile ? 1 : 0]);
+    const trained = top(a, b, (d) => [d.exercises.at(-1)?.date ?? "", d.level]);
+    const out = {
+      ...emptyDB(),
+      settings: { ...newest.settings },
+      settingsAt: newest.settingsAt ?? 0,
+      level: trained.level,
+      deleted,
+      words: union(a.words, b.words, (w) => w.word, (x, y) => {
+        const w = top(x, y, reviewed);
+        return { ...w, id: x.id < y.id ? x.id : y.id, created: x.created < y.created ? x.created : y.created, meaning: w.meaning || x.meaning || y.meaning, attempts: bag(x.attempts, y.attempts) };
+      }, (w) => w.created).filter((w) => alive("words:" + w.word, w)),
+      moments: union(a.moments, b.moments, (m) => m.id, (x, y) => {
+        const m = top(x, y, reviewed), followUp = m.followUp ?? x.followUp ?? y.followUp;
+        return { ...m, ...followUp ? { followUp } : {}, attempts: bag(x.attempts, y.attempts) };
+      }, (m) => m.created).filter((m) => alive("moments:" + m.id, m)),
+      exercises: bag(a.exercises, b.exercises),
+      notes: bag(a.notes, b.notes),
+      vague: union(a.vague, b.vague, (v) => v.date + "|" + v.expression, (x, y) => top(x, y, (v) => [v.sentence.length]), (v) => v.date),
+      sessions: union(a.sessions, b.sessions, (s2) => s2.id, (x, y) => ({ ...top(x, y, (s2) => [s2.seconds, s2.transcript.length]), completed: x.completed || y.completed }), (s2) => s2.date),
+      confidence: bag(a.confidence ?? [], b.confidence ?? [])
+    };
+    return applyRetention(JSON.parse(JSON.stringify(out)));
+  }
+  var merge = (a, b) => ({
+    db: mergeDB(a.db, b.db),
+    groq: { ...top(a.groq, b.groq, (g) => [g.at, g.key ? 1 : 0]) }
+  });
+
+  // src/sync.ts
+  var CFG = "mente-activa:sync";
+  var FILE = "datos.cifrados.json";
+  var ITERATIONS = 6e5;
+  var DEFAULT_REPO = "mi-voz-segura/mis-datos-voz";
+  var SyncError = class extends Error {
+  };
+  var config = () => {
+    try {
+      return JSON.parse(localStorage.getItem(CFG) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  function idb(mode, op) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open("mente-activa-sync", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("k");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction("k", mode), r = op(tx.objectStore("k"));
+        tx.oncomplete = () => {
+          open.result.close();
+          resolve(r.result);
+        };
+        tx.onerror = () => {
+          open.result.close();
+          reject(tx.error);
+        };
+      };
+    });
+  }
+  var b64 = (u) => {
+    let s2 = "";
+    for (let i = 0; i < u.length; i += 32768) s2 += String.fromCharCode(...u.subarray(i, i + 32768));
+    return btoa(s2);
+  };
+  var bytes = (s2) => Uint8Array.from(atob(s2.replace(/\s/g, "")), (c) => c.charCodeAt(0));
+  async function derive(password, salt) {
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password.normalize()), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes(salt), iterations: ITERATIONS }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+  async function seal(p, key, salt) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(stable(p)));
+    return JSON.stringify({ v: 1, salt, iv: b64(iv), data: b64(new Uint8Array(data)) });
+  }
+  async function unseal(env, key) {
+    let text;
+    try {
+      text = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(env.iv) }, key, bytes(env.data)));
+    } catch {
+      throw new SyncError("Contraseña incorrecta (o la copia está dañada). No se ha cambiado nada.");
+    }
+    const p = JSON.parse(text);
+    return { db: parseBackup(JSON.stringify(p.db)), groq: p.groq };
+  }
+  async function gh(c, path, init = {}, accept = "application/vnd.github+json") {
+    const r = await fetch(`https://api.github.com/repos/${c.repo}${path}`, {
+      ...init,
+      cache: "no-store",
+      signal: AbortSignal.timeout(3e4),
+      headers: { Authorization: `Bearer ${c.token}`, Accept: accept }
+    });
+    if (r.status === 401) throw new SyncError("GitHub no acepta el permiso: está mal copiado o ha caducado.");
+    if (r.status === 403 || r.status === 429) throw new SyncError("GitHub ha rechazado la operación: revisa que el permiso deje leer y escribir contenidos, o espera un rato.");
+    return r;
+  }
+  var down = (r) => new SyncError(`GitHub no ha respondido bien (error ${r.status}). Se reintentará.`);
+  async function read(c) {
+    const r = await gh(c, `/contents/${FILE}`, {}, "application/vnd.github.object+json");
+    if (r.status === 404) return null;
+    if (!r.ok) throw down(r);
+    const { sha } = await r.json(), blob = await gh(c, `/git/blobs/${sha}`);
+    if (!blob.ok) throw down(blob);
+    return { sha, env: JSON.parse(new TextDecoder().decode(bytes((await blob.json()).content))) };
+  }
+  async function write(c, text, sha) {
+    const r = await gh(c, `/contents/${FILE}`, { method: "PUT", body: JSON.stringify({ message: "sincronizar", content: b64(new TextEncoder().encode(text)), sha }) });
+    if (r.status === 409 || r.status === 422) return false;
+    if (r.status === 404) throw new SyncError("El permiso no deja escribir en ese repositorio.");
+    if (!r.ok) throw down(r);
+    return true;
+  }
+  async function checkRepo(c) {
+    const info = await gh(c, "");
+    if (info.status === 404) throw new SyncError("No encuentro el repositorio o el permiso no llega a él.");
+    if (!info.ok) throw down(info);
+    if ((await info.json()).private !== true) throw new SyncError("Ese repositorio es público. No subo tus datos: hazlo privado.");
+  }
+  async function exchange(c, key, salt, local, alive, create) {
+    for (let i = 0; i < 4; i++) {
+      await checkRepo(c);
+      const remote = await read(c);
+      if (!remote && !create) throw new SyncError("La copia de GitHub ya no está. Desactiva la sincronización y actívala de nuevo.");
+      if (remote && remote.env.salt !== salt) throw new SyncError("La copia de GitHub es otra. Desactiva la sincronización y actívala de nuevo.");
+      const theirs = remote ? await unseal(remote.env, key) : null;
+      const merged = theirs ? merge(local(), theirs) : merge(local(), local());
+      if (!alive()) throw new SyncError("Sincronización cancelada.");
+      if (theirs && stable(merged) === stable(theirs)) return merged;
+      if (await write(c, await seal(merged, key, salt), remote?.sha)) return merged;
+    }
+    throw new SyncError("Los dos aparatos están guardando a la vez. Se reintentará.");
+  }
+  async function connect(repo, token, password, repeat, local) {
+    const c = { repo: repo.trim(), token: token.trim() };
+    if (!/^[\w.-]+\/[\w.-]+$/.test(c.repo)) throw new SyncError("El repositorio se escribe así: organización/nombre.");
+    if (!c.token || !password) throw new SyncError("Faltan el permiso o la contraseña.");
+    await checkRepo(c);
+    const remote = await read(c);
+    if (!remote) {
+      if (password.length < 12) throw new SyncError("Usa una contraseña de 12 caracteres o más.");
+      if (password !== repeat) throw new SyncError("Es la primera vez: repite la misma contraseña en la segunda casilla.");
+    }
+    const salt = remote?.env.salt ?? b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key = await derive(password, salt);
+    const merged = await exchange(c, key, salt, local, () => true, !remote);
+    await idb("readwrite", (s2) => s2.put({ key, salt }, "k"));
+    localStorage.setItem(CFG, JSON.stringify(c));
+    return merged;
+  }
+  async function sync(local, alive) {
+    const c = config(), saved = await idb("readonly", (s2) => s2.get("k"));
+    if (!c || !saved) throw new SyncError("Desactiva la sincronización y actívala de nuevo.");
+    return exchange(c, saved.key, saved.salt, local, alive, false);
+  }
+  async function disconnect() {
+    localStorage.removeItem(CFG);
+    await idb("readwrite", (s2) => s2.delete("k")).catch(() => {
+    });
+  }
+
   // src/app.ts
   var $ = (s2) => document.querySelector(s2);
   var esc = (s2) => String(s2 ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -377,12 +575,15 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
   var LOCAL = "mente-activa:db";
   var PREFS = "mente-activa:prefs";
   var saveTimer = 0;
+  var loaded = false;
   function loadData() {
     const raw = localStorage.getItem(LOCAL);
     if (raw) db = applyRetention(parseBackup(raw));
     prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") };
+    loaded = true;
   }
   function flush() {
+    if (!loaded) return;
     try {
       localStorage.setItem(LOCAL, JSON.stringify(db));
       localStorage.setItem(PREFS, JSON.stringify(prefs));
@@ -397,6 +598,54 @@ ${list("Sesiones recientes (evita repetir temas)", last)}`;
     clearTimeout(saveTimer);
     if (now) flush();
     else saveTimer = window.setTimeout(flush, 1500);
+    scheduleSync();
+  }
+  var syncTimer = 0;
+  var syncing = false;
+  var again = false;
+  var generation = 0;
+  var syncState = "";
+  var snapshot = () => JSON.parse(JSON.stringify({ db, groq: { key: getKey(), at: getKeyAt() } }));
+  function showSync(text) {
+    syncState = text;
+    const el = document.querySelector("#sync");
+    if (el) el.textContent = text;
+  }
+  function adopt(remote) {
+    const all = merge(snapshot(), remote);
+    db = all.db;
+    setKey(all.groq.key, all.groq.at);
+    flush();
+  }
+  var hour = () => (/* @__PURE__ */ new Date()).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  function scheduleSync() {
+    clearTimeout(syncTimer);
+    if (config()) syncTimer = window.setTimeout(() => active ? void 0 : syncNow(), 15e3);
+  }
+  async function syncNow(asked = false) {
+    if (!loaded || !config()) return;
+    if (syncing) return void (again = true);
+    syncing = true;
+    const mine = generation;
+    showSync("Sincronizando…");
+    try {
+      const remote = await sync(snapshot, () => mine === generation);
+      if (mine !== generation) return;
+      if (view === "inicio" || asked && view === "ajustes") {
+        const before = JSON.stringify(snapshot());
+        adopt(remote);
+        showSync("✓ Sincronizado a las " + hour());
+        if (before !== JSON.stringify(snapshot())) view === "inicio" ? home() : settings();
+      } else showSync("✓ Copia subida a las " + hour());
+    } catch (e) {
+      if (mine === generation) showSync("⚠ " + (e instanceof SyncError ? e.message : "Sin sincronizar: revisa la conexión."));
+    } finally {
+      syncing = false;
+      if (again) {
+        again = false;
+        syncNow();
+      }
+    }
   }
   var listening = false;
   function hush() {
@@ -734,7 +983,7 @@ Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una �
   
   <button class="big" data-go="momento">＋ GUARDAR UN MOMENTO</button>
   <button class="card" data-go="diario">${dueItems(db.moments).length} recuerdos por recuperar</button>
-  <button class="card" data-go="palabras">${w.wordsDue} palabras por repasar</button>`;
+  <button class="card" data-go="palabras">${w.wordsDue} palabras por repasar</button><p class="muted" id="sync" role="status">${esc(config() ? syncState : "")}</p>`;
   }
   function capture() {
     $("#main").innerHTML = `<h2>Guardar un momento</h2><textarea id="t" rows="5" maxlength="1500" aria-label="Momento"></textarea>
@@ -822,22 +1071,60 @@ ${text}`);
     $("#main").innerHTML = `<section><h2>Ajustes</h2><h3>Clave de Groq</h3>
   <p class="muted">${getKey() ? "✓ Clave guardada en este móvil." : "Créala en console.groq.com/keys, solo para esta app y sin añadir tarjeta."} Se guarda sin cifrar: quien use tu móvil desbloqueado podría sacarla. Si sospechas algo, bórrala en Groq.</p>
   <input id="key" type="password" autocomplete="off" aria-label="Clave de Groq" placeholder="gsk_…"><div class="row"><button class="primary" id="keysave">Guardar clave</button>${getKey() ? '<button class="danger" id="keydel">Quitar clave</button>' : ""}</div>
+  <h3>Sincronizar móvil y ordenador</h3>${config() ? `<p class="muted">Activa en este aparato. Copia cifrada en ${esc(config().repo)}.</p><p class="muted" id="sync" role="status">${esc(syncState)}</p><div class="row"><button class="primary" id="syncgo">Sincronizar ahora</button><button id="syncoff">Desactivar aquí</button></div>` : `<p class="muted">Tus datos y la clave de Groq se cifran con tu contraseña antes de subir a un repositorio privado. Si la olvidas, esa copia no se puede recuperar.</p>
+  <label>Repositorio privado<input id="repo" value="${DEFAULT_REPO}" autocapitalize="off" autocorrect="off"></label><label>Permiso de GitHub<input id="token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
+  <label>Contraseña (12 o más caracteres)<input id="pass" type="password" autocomplete="off"></label><label>Repítela (solo la primera vez)<input id="pass2" type="password" autocomplete="off"></label><button class="primary" id="syncon">Activar sincronización</button><p class="muted" id="sync" role="status"></p>`}
   <h3>Sobre ti</h3><label>Nombre<input id="name" value="${esc(s2.name)}"></label><label>Qué te cuesta al hablar<textarea id="profile" rows="4" maxlength="2000">${esc(s2.profile)}</textarea></label>
   ${check("voice", "El entrenador habla en voz alta")}  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
   <label>Conservar transcripciones<select id="keep">${[[0, "No guardar al cerrar"], [7, "7 días"], [30, "30 días"], [365, "1 año"]].map(([v, l]) => `<option value="${v}" ${v === s2.transcriptDays ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-  <p class="muted">Tu progreso se guarda solo en este móvil. Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
-  <button id="export">Exportar copia</button><label>Importar copia<input id="import" type="file" accept=".json"></label><button class="danger" id="wipe">Borrar todo (también la clave)</button></section>`;
+  <p class="muted">${config() ? "Tu progreso se guarda aquí y, cifrado, en GitHub." : "Tu progreso se guarda solo en este aparato."} Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
+  <button id="export">Exportar copia</button><label>Importar copia<input id="import" type="file" accept=".json"></label><button class="danger" id="wipe">Borrar todo de este aparato</button></section>`;
     const bind = (id, f) => $(id).onchange = (e) => {
       f(e.target.value);
       save(true);
     };
-    bind("#name", (v) => s2.name = v);
-    bind("#profile", (v) => s2.profile = v);
+    const stamp = () => db.settingsAt = Date.now();
+    bind("#name", (v) => {
+      s2.name = v;
+      stamp();
+    });
+    bind("#profile", (v) => {
+      s2.profile = v;
+      stamp();
+    });
     bind("#gap", (v) => prefs.pause = +v);
     bind("#keep", (v) => {
       s2.transcriptDays = +v;
+      stamp();
       applyRetention(db);
     });
+    if (config()) {
+      $("#syncgo").onclick = () => syncNow(true);
+      $("#syncoff").onclick = async () => {
+        generation++;
+        await disconnect();
+        syncState = "";
+        settings();
+        note("Desactivada en este aparato. La copia de GitHub sigue ahí.");
+      };
+    } else $("#syncon").onclick = async () => {
+      const b = $("#syncon"), v = (id) => $(id).value;
+      b.disabled = true;
+      showSync("Conectando…");
+      try {
+        const remote = await connect(v("#repo"), v("#token"), v("#pass"), v("#pass2"), snapshot);
+        if (view !== "ajustes" && view !== "inicio") return;
+        adopt(remote);
+        syncState = "✓ Sincronizado a las " + hour();
+        if (view === "ajustes") {
+          settings();
+          note("Sincronización activada.");
+        } else home();
+      } catch (e) {
+        showSync("⚠ " + (e instanceof SyncError ? e.message : "No se ha podido conectar. Revisa la conexión."));
+        b.disabled = false;
+      }
+    };
     document.querySelectorAll("[data-pref]").forEach((c) => c.onchange = () => {
       prefs[c.dataset.pref] = c.checked;
       save(true);
@@ -848,6 +1135,7 @@ ${text}`);
       try {
         await checkKey(v);
         setKey(v);
+        scheduleSync();
         settings();
         note("Clave guardada.");
       } catch (e) {
@@ -856,6 +1144,7 @@ ${text}`);
     };
     if (getKey()) $("#keydel").onclick = () => {
       setKey("");
+      scheduleSync();
       settings();
     };
     $("#export").onclick = () => {
@@ -878,10 +1167,14 @@ ${text}`);
       }
     };
     $("#wipe").onclick = () => twice($("#wipe"), () => {
+      generation++;
+      void disconnect();
       db = emptyDB();
-      setKey("");
+      forgetKey();
+      syncState = "";
       save(true);
       go("inicio");
+      note("Borrado en este aparato. La copia de GitHub, si la había, sigue ahí.");
     });
   }
   var LEVELS = [
@@ -955,6 +1248,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     $("nav").hidden = v === "entrenar";
     document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.go === v));
     scrollTo(0, 0);
+    if (v === "inicio") syncNow();
   }
   document.addEventListener("click", (e) => {
     const t = e.target.closest("[data-go],[data-del],[data-range]");
@@ -965,6 +1259,8 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       progress();
     } else twice(t, () => {
       const [list, id] = t.dataset.del.split(":");
+      const item = db[list].find((x) => x.id === id);
+      if (item) (db.deleted ??= {})[`${list}:${list === "words" ? item.word : item.id}`] = (/* @__PURE__ */ new Date()).toISOString();
       db[list] = db[list].filter((x) => x.id !== id);
       save(true);
       go(view);
@@ -975,7 +1271,9 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       if (active) pause();
       else save(true);
     }
+    syncNow();
   });
+  addEventListener("online", () => syncNow());
   try {
     loadData();
     $("nav").hidden = false;
