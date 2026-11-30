@@ -262,6 +262,8 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
       if (out.curso.data !== null) parseCurso(out.curso.data);
     }
     const text = (v) => typeof v === "string";
+    if (out.repasos !== void 0 && !(out.repasos && typeof out.repasos === "object" && Object.values(out.repasos).every((r) => r && text(r.due) && Number.isInteger(r.stage) && r.stage >= 0 && r.stage < 6 && typeof r.at === "number")))
+      throw new Error("Copia no válida");
     if (out.registros !== void 0 && !(Array.isArray(out.registros) && out.registros.every((r) => r && text(r.id) && text(r.date) && (r.tipo === "situacion" || r.tipo === "diario") && Array.isArray(r.items) && r.items.every((i) => i && text(i.q) && text(i.a)))))
       throw new Error("Copia no válida");
     return out;
@@ -335,6 +337,43 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
       if (elapsed < acc) return i;
     }
     return plan2.length - 1;
+  }
+
+  // src/camino.ts
+  var NOMBRES = {
+    entender: ["Entender", "Una idea cada vez"],
+    recordar: ["Recordar sin mirar", "Es lo que lo fija en la memoria"],
+    practicar: ["Practicar hablando", "Supera una escena"],
+    vida: ["Llevarlo a tu vida", "Haz un reto de verdad"]
+  };
+  function cartas(m) {
+    if (m.formulas.length) return m.formulas.map((f, i) => ({ key: `${m.id}:f${i}`, modulo: m.id, titulo: `¿Cuáles son los pasos de «${f.nombre}»?`, contexto: f.contexto, respuesta: f.pasos }));
+    return m.ideas.length ? [{ key: `${m.id}:ideas`, modulo: m.id, titulo: `¿Qué ideas clave de «${m.titulo}» recuerdas?`, contexto: "", respuesta: m.ideas }] : [];
+  }
+  var marcaEntender = (id) => `paso:${id}:entender`;
+  function pasos(c, m, db2) {
+    const out = [{ id: "entender", hecho: !!db2.retos?.[marcaEntender(m.id)]?.v }];
+    const k = cartas(m), escenas = c.escenarios.filter((e) => e.modulo === m.id), retos = m.retos.flatMap((r) => r.items);
+    if (k.length) out.push({ id: "recordar", hecho: k.every((x) => db2.repasos?.[x.key]) });
+    if (escenas.length) out.push({ id: "practicar", hecho: (db2.practicas ?? []).some((p) => p.superado && escenas.some((e) => e.id === p.id)) });
+    if (retos.length) out.push({ id: "vida", hecho: retos.some((r) => db2.retos?.[r.id]?.v) });
+    return out;
+  }
+  var pendientes = (c, db2, today = day()) => c.modulos.flatMap(cartas).filter((x) => {
+    const r = db2.repasos?.[x.key];
+    return r && r.due <= today;
+  });
+  function siguiente(c, db2) {
+    for (const m of c.modulos) {
+      const p = pasos(c, m, db2).find((x) => !x.hecho);
+      if (p) return { m, paso: p.id };
+    }
+    return null;
+  }
+  function deHoy(hayCurso, repasar, today = day()) {
+    const tipos = hayCurso ? ["carisma", "conversar", "seguridad", "memoria"] : ["conversar", "seguridad", "memoria"];
+    if (hayCurso && repasar) return "carisma";
+    return tipos[Math.round(Date.parse(today + "T12:00:00Z") / 864e5) % tipos.length];
   }
 
   // src/groq.ts
@@ -491,6 +530,10 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
     if (a.retos || b.retos) {
       out.retos = { ...a.retos };
       for (const [k, v] of Object.entries(b.retos ?? {})) out.retos[k] = out.retos[k] ? top(out.retos[k], v, (r) => [r.at]) : v;
+    }
+    if (a.repasos || b.repasos) {
+      out.repasos = { ...a.repasos };
+      for (const [k, v] of Object.entries(b.repasos ?? {})) out.repasos[k] = out.repasos[k] ? top(out.repasos[k], v, (r) => [r.at]) : v;
     }
     if (a.practicas || b.practicas) out.practicas = bag(a.practicas ?? [], b.practicas ?? []);
     if (a.registros || b.registros)
@@ -999,7 +1042,11 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
   var ctl = null;
   var log = [];
   var retry = "";
-  var unfinished = () => db.sessions.find((s2) => !s2.completed && s2.seconds >= 30 && Date.now() - Date.parse(s2.date) < 864e5);
+  var unfinished = () => {
+    const s2 = db.sessions.at(-1);
+    return s2 && !s2.completed && s2.seconds >= 30 && Date.now() - Date.parse(s2.date) < 864e5 ? s2 : void 0;
+  };
+  var startNew = false;
   function status(text, css = "") {
     $("#state").textContent = text;
     $("#orb").className = "orb " + css;
@@ -1163,7 +1210,8 @@ TU ÚNICA TAREA AHORA: registrar con las funciones lo observado en la última in
   }
   function training() {
     plan = buildPlan(db);
-    ses = unfinished() ?? { id: uid(), date: (/* @__PURE__ */ new Date()).toISOString(), seconds: 0, completed: false, phase: 0, speechSeconds: 0, words: 0, fillers: 0, vague: 0, transcript: [] };
+    ses = (startNew ? void 0 : unfinished()) ?? { id: uid(), date: (/* @__PURE__ */ new Date()).toISOString(), seconds: 0, completed: false, phase: 0, speechSeconds: 0, words: 0, fillers: 0, vague: 0, transcript: [] };
+    startNew = false;
     log = [];
     retry = "";
     const total = totalSeconds(plan);
@@ -1191,25 +1239,48 @@ TU ÚNICA TAREA AHORA: registrar con las funciones lo observado en la última in
     const dates = [...db.sessions.filter((x) => x.seconds >= 30), ...tries(), ...hechas(), ...db.registros ?? []].map((x) => on(x.date)).concat(db.moments.map((m) => on(m.created)));
     const week = [...Array(7)].map((_, i) => addDays(today, i - 6));
     const count = week.filter((d) => dates.includes(d)).length;
-    const due = dueItems(db.moments).length, w = dueItems(db.words).length;
-    const recalled = db.moments.some((m) => m.attempts.some((a) => a.date.length > 10 ? on(a.date) === today : a.date === today));
-    const plan2 = [
-      ["entrenar", db.sessions.some((x) => on(x.date) === today && x.completed), "Conversa 10 minutos", "Suelta la voz sin prisa"],
-      due || recalled ? ["diario", recalled && !due, "Recupera un recuerdo", due ? `Tienes ${due} esperando` : "Hecho"] : ["momento", db.moments.some((m) => on(m.created) === today), "Guarda un momento", "Mañana lo recordarás"],
-      ["valor", tries().some((x) => on(x.date) === today), "Haz un reto de hablar", "Desde medio minuto"]
-    ];
+    const w = dueItems(db.words).length;
+    const hoy = practicaDeHoy();
     $("#main").innerHTML = `<header class="hello"><h1>Hola${db.settings.name ? ", " + esc(db.settings.name) : ""}</h1>
   <div class="week" role="img" aria-label="${count} de los últimos 7 días practicando">${week.map((d) => `<span class="${dates.includes(d) ? "done" : ""} ${d === today ? "now" : ""}"><i></i>${"DLMXJVS"[(/* @__PURE__ */ new Date(d + "T12:00:00")).getDay()]}</span>`).join("")}</div>
   <p class="muted">${count ? `${count} de los últimos 7 días practicando.` : "Tu primer punto de la semana empieza hoy."}</p></header>
   ${getKey() ? "" : '<button class="card error" data-go="ajustes">Falta tu clave de Groq. Toca aquí.</button>'}
+  <button class="today-card${hoy.hecho ? " done" : ""}" data-go="${hoy.go}"><small>Tu práctica de hoy${hoy.hecho ? " · hecha ✓" : ""}</small><b>${esc(hoy.titulo)}</b><small>${esc(hoy.texto)}</small></button>
   <button class="hero" data-go="entrenar"><span class="blob">${icon("mic")}</span><b>${unfinished() ? "Seguir la conversación" : "Conversar con mi entrenador"}</b><small>Un toque y habláis. No hay que pulsar en cada turno.</small></button>
-  <h3>Tu camino de hoy</h3><ol class="today">${plan2.map(([g, ok, t, d]) => `<li class="${ok ? "done" : ""}"><button data-go="${g}"><b>${t}</b><small>${ok ? "Hecho hoy" : d}</small></button></li>`).join("")}</ol>
+  ${unfinished() ? '<button class="big" id="fresh">Empezar una conversación nueva</button>' : ""}
   <h3>Elige qué entrenar</h3><div class="tiles">
   ${tile("valor", "coral", "stairs", "Hablar con seguridad", "Retos que suben poco a poco")}
   ${tile("carisma", "violet", "spark", "Carisma", "Escenas reales para practicar")}
-  ${tile(due || recalled ? "momento" : "diario", "mint", due || recalled ? "pin" : "book", due || recalled ? "Guardar un momento" : "Mi diario", due || recalled ? "Algo de hoy que quieras recordar" : "Lo que has guardado")}
+  ${tile("momento", "mint", "pin", "Guardar un momento", "Algo de hoy que quieras recordar")}
   ${tile("palabras", "sun", "words", "Palabras", w ? `${w} por repasar` : "Las que se te resisten")}
   </div><p class="muted" id="sync" role="status">${esc(config() ? syncState : "")}</p>`;
+    const fresh = document.querySelector("#fresh");
+    if (fresh) fresh.onclick = () => {
+      startNew = true;
+      go("entrenar");
+    };
+  }
+  function practicaDeHoy() {
+    const today = day(), on = (iso) => day(new Date(iso)), c = curso();
+    const due = c ? pendientes(c, db).length : 0, repasado = !!c && Object.values(db.repasos ?? {}).some((r) => r.lastReview === today);
+    const tipo = deHoy(!!c, due > 0 || repasado);
+    if (tipo === "carisma" && c) {
+      const n = siguiente(c, db);
+      const hecho = !due && (repasado || hechas().some((p) => on(p.date) === today) || Object.values(db.retos ?? {}).some((r) => r.v && day(new Date(r.at)) === today));
+      return {
+        go: "siguiente",
+        hecho,
+        titulo: due ? "Repasa Carisma de memoria" : n ? `Carisma: ${NOMBRES[n.paso][0]}` : "Carisma: practica una escena",
+        texto: due ? `${due} ${due === 1 ? "tarjeta te toca" : "tarjetas te tocan"} hoy` : n ? n.m.titulo : "Ya has recorrido todos los módulos"
+      };
+    }
+    if (tipo === "seguridad") return { go: "valor", hecho: tries().some((x) => on(x.date) === today), titulo: "Haz un reto de hablar", texto: "Desde medio minuto" };
+    if (tipo === "memoria") {
+      const recalled = db.moments.some((m) => m.attempts.some((a) => a.date.length > 10 ? on(a.date) === today : a.date === today));
+      const wait = dueItems(db.moments).length, saved = db.moments.some((m) => on(m.created) === today);
+      return wait || recalled ? { go: "diario", hecho: recalled && !wait, titulo: "Recupera un recuerdo", texto: wait ? `Tienes ${wait} esperando` : "Recuerdos al día" } : { go: "momento", hecho: saved, titulo: "Guarda un momento", texto: "Mañana intentarás recordarlo" };
+    }
+    return { go: "entrenar", hecho: db.sessions.some((x) => on(x.date) === today && x.completed), titulo: "Conversa 10 minutos", texto: "Suelta la voz sin prisa" };
   }
   function capture() {
     $("#main").innerHTML = `${head("Guardar un momento", "Cuenta algo de hoy: quién, dónde y qué pasó. Mañana intentarás recordarlo sin mirar.")}<textarea id="t" rows="5" maxlength="1500" aria-label="Momento"></textarea>
@@ -1478,14 +1549,29 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   var items = (l) => `<ul>${l.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   function carisma() {
     const c = curso();
-    $("#main").innerHTML = `${head("Carisma", c ? esc(c.titulo) : "Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.")}${c ? `<button class="hero small violet" data-go="practicar">${icon("chat")}<b>Practicar hablando</b><small>Un personaje, tú y tres niveles</small></button><div class="tiles">
-  ${tile("situacion", "coral", "path", "Mi situación", "Prepara algo real en pasos")}
-  ${tile("conversaciones", "mint", "book", "Diario de conversaciones", "Repasa cómo te fue")}
-  ${tile("aprender", "sun", "spark", "Aprender", "Ideas, fórmulas y frases")}
-  ${tile("retos", "violet", "flag", "Retos", "Llévalo a tu día")}</div>` : ""}
-  <label class="file">${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>
+    const cargar2 = `<label class="file">${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>`;
+    let camino = "";
+    if (c) {
+      const due = pendientes(c, db).length, n = siguiente(c, db);
+      camino = `<button class="hero small violet" data-go="siguiente">${icon("path")}<b>${due ? "Repasar de memoria" : n ? "Tu siguiente paso" : "Seguir practicando"}</b><small>${esc(due ? `${due} ${due === 1 ? "tarjeta" : "tarjetas"} para hoy` : n ? `${NOMBRES[n.paso][0]} · ${n.m.titulo}` : "Has completado el camino")}</small></button>
+    <h3>Tu camino</h3>${c.modulos.map((m) => {
+        const p = pasos(c, m, db), k = p.filter((x) => x.hecho).length;
+        return `<button class="card modulo" data-mod="${esc(m.id)}"><b>${esc(m.id)}. ${esc(m.titulo)}</b><span class="dots" aria-hidden="true">${p.map((x) => `<i class="${x.hecho ? "done" : ""}"></i>`).join("")}</span><small>${k === p.length ? "Completado ✓" : `${k} de ${p.length} pasos`}</small></button>`;
+      }).join("")}
+    <h3>Ir directo a</h3><div class="tiles">
+    ${tile("practicar", "violet", "chat", "Practicar hablando", "Todas las escenas")}
+    ${tile("situacion", "coral", "path", "Mi situación", "Prepara algo real en pasos")}
+    ${tile("conversaciones", "mint", "book", "Diario de conversaciones", "Repasa cómo te fue")}
+    ${tile("aprender", "sun", "spark", "Aprender", "Ideas, fórmulas y frases")}
+    ${tile("retos", "violet", "flag", "Retos", "Llévalo a tu día")}</div>`;
+    }
+    $("#main").innerHTML = `${head("Carisma", c ? esc(c.titulo) : "Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.")}${camino}
   <button class="big" data-go="camara">${icon("eye")} Probar cámara (en pruebas)</button>
-  ${c ? '<button class="link danger" id="cdel">Quitar el curso</button>' : ""}`;
+  ${cargar2}${c ? '<button class="link danger" id="cdel">Quitar el curso</button>' : ""}`;
+    document.querySelectorAll("[data-mod]").forEach((b) => b.onclick = () => {
+      modId = b.dataset.mod;
+      go("modulo");
+    });
     $("#cfile").onchange = async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
@@ -1507,6 +1593,119 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       carisma();
     });
   }
+  var modId = "";
+  var atras = '<button class="link" data-go="modulo">← Volver al módulo</button>';
+  var elModulo = () => curso()?.modulos.find((m) => m.id === modId);
+  function modulo() {
+    const c = curso(), m = elModulo();
+    if (!c || !m) return carisma();
+    $("#main").innerHTML = `${volver}${head(esc(m.titulo), "Sigue los pasos en orden. Puedes repetir cualquiera cuando quieras.")}<ol class="today">${pasos(c, m, db).map((p) => `<li class="${p.hecho ? "done" : ""}"><button data-step="${p.id}"><b>${NOMBRES[p.id][0]}</b><small>${p.hecho ? "Hecho. Toca para repetir" : NOMBRES[p.id][1]}</small></button></li>`).join("")}</ol>`;
+    document.querySelectorAll("[data-step]").forEach((b) => b.onclick = () => abrirPaso(b.dataset.step));
+  }
+  function abrirPaso(p) {
+    const m = elModulo();
+    if (!m) return go("carisma");
+    if (p === "recordar") {
+      cola = cartas(m);
+      return go("recordar");
+    }
+    go(p === "entender" ? "entender" : p === "practicar" ? "escenas" : "vida");
+  }
+  function irSiguiente() {
+    const c = curso();
+    if (!c) return go("carisma");
+    const due = pendientes(c, db);
+    if (due.length) {
+      cola = due;
+      modId = "";
+      return go("recordar");
+    }
+    const n = siguiente(c, db);
+    if (!n) return go("practicar");
+    modId = n.m.id;
+    abrirPaso(n.paso);
+  }
+  function entender() {
+    const m = elModulo();
+    if (!m) return carisma();
+    const hojas = [
+      ...m.ideas.map((x, i2) => `<p class="tag">Idea ${i2 + 1} de ${m.ideas.length}</p><p class="question">${esc(x)}</p><p class="muted">Antes de seguir, dilo con tus palabras y piensa un ejemplo tuyo.</p>`),
+      ...m.formulas.map((f) => `<h3>${esc(f.nombre)}</h3>${f.contexto ? `<p class="muted">${esc(f.contexto)}</p>` : ""}${items(f.pasos)}<p class="muted">Di los pasos en voz alta y pon un ejemplo con alguien que conozcas.</p>`),
+      ...m.frases.length ? [`<h3>Frases útiles</h3>${items(m.frases)}<p class="muted">Elige una y repítela en voz alta tres veces, como la dirías tú.</p>`] : []
+    ];
+    let i = 0;
+    const pinta = () => {
+      const ultima = i >= hojas.length - 1;
+      $("#main").innerHTML = `${atras}${head("Entender", esc(m.titulo))}${dots(hojas.length, i)}<div class="card hoja">${hojas[i] ?? "<p>Este módulo no trae texto.</p>"}</div>
+    <button class="primary big" id="sig">${ultima ? "Lo entiendo: ponme a prueba" : "Siguiente"}</button>${i ? '<button class="link" id="ant">← Anterior</button>' : ""}`;
+      scrollTo(0, 0);
+      $("#sig").onclick = () => {
+        if (!ultima) {
+          i++;
+          return pinta();
+        }
+        (db.retos ??= {})[marcaEntender(m.id)] = { v: true, at: Date.now() };
+        save(true);
+        cola = cartas(m);
+        go(cola.length ? "recordar" : "modulo");
+      };
+      if (i) $("#ant").onclick = () => {
+        i--;
+        pinta();
+      };
+    };
+    pinta();
+  }
+  var cola = [];
+  function recordar() {
+    const c = curso();
+    if (!c || !cola.length) return carisma();
+    const lista = [...cola], volverA = modId ? atras : volver;
+    let i = 0;
+    const pinta = () => {
+      const k = lista[i];
+      scrollTo(0, 0);
+      if (!k) {
+        const fechas = cola.map((x) => db.repasos?.[x.key]?.due).filter(Boolean).sort();
+        $("#main").innerHTML = `${volverA}${head("Repaso terminado", "Recordar con esfuerzo es lo que hace que se quede.")}${fechas[0] ? `<p class="card">Te lo volveré a preguntar a partir del <b>${fecha(fechas[0] + "T12:00:00")}</b>.</p>` : ""}<button class="primary big" data-go="siguiente">Siguiente paso</button><button class="big" data-go="${modId ? "modulo" : "carisma"}">Terminar por ahora</button>`;
+        return;
+      }
+      $("#main").innerHTML = `${volverA}${head("Recordar sin mirar", `Tarjeta ${i + 1} de ${lista.length}`)}${dots(lista.length, i)}<p class="question">${esc(k.titulo)}</p>${k.contexto ? `<p class="muted">${esc(k.contexto)}</p>` : ""}
+    <textarea id="t" rows="4" aria-label="Tu respuesta" placeholder="Dilo en voz alta o escríbelo antes de mirar"></textarea><button class="primary big" id="ver">Comprobar</button>
+    <div id="sol" hidden><div class="card">${items(k.respuesta)}</div><p><b>Compara. ¿Cómo te ha salido?</b></p><button class="big" data-nota="bien">Me lo sabía</button><button class="big" data-nota="ayuda">A medias</button><button class="big" data-nota="fallo">No me acordaba</button></div>`;
+      $("#ver").onclick = () => {
+        $("#ver").hidden = true;
+        $("#sol").hidden = false;
+        $("#t").readOnly = true;
+      };
+      document.querySelectorAll("[data-nota]").forEach((b) => b.onclick = () => {
+        const nota = b.dataset.nota;
+        (db.repasos ??= {})[k.key] = { ...review(db.repasos?.[k.key] ?? newReview(), nota), at: Date.now() };
+        if (nota === "fallo" && lista.filter((x) => x.key === k.key).length < 2) lista.push(k);
+        save(true);
+        i++;
+        pinta();
+      });
+    };
+    pinta();
+  }
+  function escenasModulo() {
+    const c = curso(), m = elModulo();
+    if (!c || !m) return carisma();
+    $("#main").innerHTML = `${atras}${head("Practicar hablando", "Empieza por una escena en nivel Normal. Dila como la dirías de verdad.")}${c.escenarios.filter((e) => e.modulo === m.id).map(botonEscena).join("")}`;
+    enlazarEscenas(c);
+  }
+  function vida() {
+    const m = elModulo();
+    if (!m || !curso()) return carisma();
+    $("#main").innerHTML = `${atras}${head("Llevarlo a tu vida", "Elige un reto, hazlo con una persona real y márcalo después.")}${m.retos.map((r) => `<h3>${esc(r.titulo)}</h3>${r.items.map(casilla).join("")}`).join("")}<button class="big" data-go="conversaciones">Apuntar cómo me fue</button>`;
+    enlazarRetos();
+  }
+  var casilla = (i) => `<label class="check"><input type="checkbox" data-reto="${esc(i.id)}" ${db.retos?.[i.id]?.v ? "checked" : ""}>${esc(i.texto)}</label>`;
+  var enlazarRetos = () => document.querySelectorAll("[data-reto]").forEach((b) => b.onchange = () => {
+    (db.retos ??= {})[b.dataset.reto] = { v: b.checked, at: Date.now() };
+    save(true);
+  });
   function learn() {
     const c = curso();
     if (!c) return carisma();
@@ -1517,13 +1716,12 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   function challenges() {
     const c = curso();
     if (!c) return carisma();
-    const done = (id) => db.retos?.[id]?.v;
-    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button>${head("Retos", "Marca cada reto cuando lo hayas hecho en la vida real.")}${c.modulos.filter((m) => m.retos.length).map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
-  ${m.retos.map((r) => `<h3>${esc(r.titulo)}</h3>${r.items.map((i) => `<label class="check"><input type="checkbox" data-reto="${esc(i.id)}" ${done(i.id) ? "checked" : ""}>${esc(i.texto)}</label>`).join("")}`).join("")}</details>`).join("")}`;
-    document.querySelectorAll("[data-reto]").forEach((b) => b.onchange = () => {
-      (db.retos ??= {})[b.dataset.reto] = { v: b.checked, at: Date.now() };
-      save(true);
-    });
+    $("#main").innerHTML = `${volver}${head("Retos", "Marca cada reto cuando lo hayas hecho en la vida real.")}${c.modulos.filter((m) => m.retos.length).map((m) => {
+      const t = m.retos.flatMap((r) => r.items);
+      return `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}<small>${t.filter((i) => db.retos?.[i.id]?.v).length} de ${t.length} hechos</small></summary>
+  ${m.retos.map((r) => `<h3>${esc(r.titulo)}</h3>${r.items.map(casilla).join("")}`).join("")}</details>`;
+    }).join("")}`;
+    enlazarRetos();
   }
   var esc_ = null;
   var turno = 0;
@@ -1568,16 +1766,25 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       videoUrl = "";
     }
   }
+  var areaUsada = "";
   function practice() {
     const c = curso();
     if (!c) return carisma();
     const areas = [...new Set(c.escenarios.map((e) => e.area))];
-    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button>${head("Practicar", "Elige una escena. Hablas con un personaje y al final te corrige el entrenador.")}${areas.length ? "" : "<p>Tu archivo del curso no trae escenas. Carga la versión nueva.</p>"}${areas.map((a) => `<h3>${esc(a)}</h3>${c.escenarios.filter((e) => e.area === a).map((e) => `<button class="card" data-scene="${esc(e.id)}">${esc(e.titulo)}<small>${NIVELES.filter((_, n) => hechas().some((p) => p.id === e.id && p.nivel === n && p.superado)).map((n) => "✓ " + n).join(" · ") || "Sin superar"}${e.origen ? " · " + esc(e.origen) : ""}</small></button>`).join("")}`).join("")}`;
-    document.querySelectorAll("[data-scene]").forEach((b) => b.onclick = () => intro(c, c.escenarios.find((e) => e.id === b.dataset.scene)));
+    const lograda = (e) => hechas().some((p) => p.id === e.id && p.superado);
+    const primera = areas.includes(areaUsada) ? areaUsada : areas.find((a) => c.escenarios.some((e) => e.area === a && !lograda(e)));
+    $("#main").innerHTML = `${volver}${head("Practicar", "Abre un área y elige una escena. Hablas con un personaje y al final te corrige el entrenador.")}${areas.length ? "" : "<p>Tu archivo del curso no trae escenas. Carga la versión nueva.</p>"}${areas.map((a) => {
+      const l = c.escenarios.filter((e) => e.area === a);
+      return `<details class="area"${a === primera ? " open" : ""}><summary>${esc(a)}<small>${l.filter(lograda).length} de ${l.length} superadas</small></summary>${l.map(botonEscena).join("")}</details>`;
+    }).join("")}`;
+    enlazarEscenas(c);
   }
+  var botonEscena = (e) => `<button class="card" data-scene="${esc(e.id)}">${esc(e.titulo)}<small>${NIVELES.filter((_, n) => hechas().some((p) => p.id === e.id && p.nivel === n && p.superado)).map((n) => "✓ " + n).join(" · ") || "Sin superar"}${e.origen ? " · " + esc(e.origen) : ""}</small></button>`;
+  var enlazarEscenas = (c) => document.querySelectorAll("[data-scene]").forEach((b) => b.onclick = () => intro(c, c.escenarios.find((e) => e.id === b.dataset.scene)));
   function intro(c, e) {
     cerrarEscena();
     note("");
+    areaUsada = e.area;
     $("#main").innerHTML = `<button class="link" data-go="practicar">← Volver</button><h2>${esc(e.titulo)}</h2><p><b>Objetivo:</b> ${esc(e.objetivo)}</p><p class="muted">El personaje: ${esc(e.personaje)}</p>${items(e.criterios)}
   ${e.empiezaUsuario ? "<p><b>Empiezas tú.</b></p>" : ""}<label class="check"><input type="checkbox" id="cam">Grabar vídeo para verme (no se envía ni se guarda)</label>
   <p class="muted">Elige nivel. Se abre el siguiente cuando superas el anterior. En todos hay botón Parar.</p>
@@ -1894,7 +2101,7 @@ Cada análisis: ${seg} s`;
     b.dataset.sure = "1";
     b.textContent = "Toca otra vez para confirmar";
   }
-  var VIEWS = { camara: cameraTest, situacion: situation, conversaciones: conversations, practicar: practice, carisma, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
+  var VIEWS = { camara: cameraTest, situacion: situation, conversaciones: conversations, practicar: practice, carisma, siguiente: irSiguiente, modulo, entender, recordar, escenas: escenasModulo, vida, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
   function go(v) {
     cerrarEscena();
     cerrarOjo();
@@ -1903,6 +2110,7 @@ Cada análisis: ${seg} s`;
     view = v;
     note("");
     VIEWS[v]();
+    if (v === "siguiente") return;
     $("nav").hidden = v === "entrenar";
     document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.go === v));
     scrollTo(0, 0);

@@ -81,3 +81,11 @@ video{display:block;width:100%;max-height:45vh;border-radius:1.2rem;margin:.6rem
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .hero.small{margin:0 0 .7rem}
 progress{appearance:none;-webkit-appearance:none;border:0;border-radius:1rem;overflow:hidden;background:#cdd0f0}progress::-webkit-progress-bar{background:#cdd0f0}progress::-webkit-progress-value{background:var(--violet)}progress::-moz-progress-bar{background:var(--violet)}
+/* Práctica de hoy y camino */
+.today-card{display:block;width:100%;text-align:left;margin:.9rem 0 0;padding:1rem 1.15rem;border-radius:1.4rem;background:var(--sun-s);border-color:#e6a100}
+.today-card b{display:block;font:800 1.35rem/1.2 Titulos,system-ui,sans-serif;margin:.15rem 0}.today-card small{color:var(--ink)}
+.today-card.done{background:var(--mint-s);border-color:var(--mint)}
+.modulo{display:block;width:100%;text-align:left;margin:0 0 .6rem}.modulo b{display:block;line-height:1.3}
+.hoja{min-height:12rem}
+.area>summary{padding:.8rem 0;font-size:1.1rem}.area>summary small{margin-left:1.2rem}
+[data-nota]{margin:.45rem 0}
