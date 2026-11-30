@@ -1695,6 +1695,8 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     let i = 0;
     const pinta = () => {
       const k = lista[i];
+      stopMic();
+      note("");
       scrollTo(0, 0);
       if (!k) {
         const fechas = cola.map((x) => db.repasos?.[x.key]?.due).filter(Boolean).sort();
@@ -1702,12 +1704,16 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
         return;
       }
       $("#main").innerHTML = `${volverA}${head("Recordar sin mirar", `Tarjeta ${i + 1} de ${lista.length}`)}${dots(lista.length, i)}<p class="question">${esc(k.titulo)}</p>${k.contexto ? `<p class="muted">${esc(k.contexto)}</p>` : ""}
-    <textarea id="t" rows="4" aria-label="Tu respuesta" placeholder="Dilo en voz alta o escríbelo antes de mirar"></textarea><button class="primary big" id="ver">Comprobar</button>
+    <textarea id="t" rows="4" aria-label="Tu respuesta" placeholder="Pulsa «Hablar» o escríbelo antes de mirar"></textarea><button class="big" id="mic">🎙 Hablar</button><button class="primary big" id="ver">Comprobar</button>
     <div id="sol" hidden><div class="card">${items(k.respuesta)}</div><p><b>Compara. ¿Cómo te ha salido?</b></p><button class="big" data-nota="bien">Me lo sabía</button><button class="big" data-nota="ayuda">A medias</button><button class="big" data-nota="fallo">No me acordaba</button></div>`;
+      const caja = $("#t");
+      mic($("#mic"), caja, () => note(""));
       $("#ver").onclick = () => {
-        $("#ver").hidden = true;
+        if (listening) return note("Pulsa «He terminado» y espera a que se escriba.");
+        note("");
+        $("#ver").hidden = $("#mic").hidden = true;
         $("#sol").hidden = false;
-        $("#t").readOnly = true;
+        caja.readOnly = true;
       };
       document.querySelectorAll("[data-nota]").forEach((b) => b.onclick = () => {
         const nota = b.dataset.nota;

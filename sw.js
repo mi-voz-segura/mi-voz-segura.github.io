@@ -1,5 +1,5 @@
 // Red primero; copia local solo sin conexión. No toca las llamadas a Groq.
-const C = "mente-v11", FILES = ["./", "app.js", "style.css", "manifest.webmanifest", "icon-192.png", "titulos.woff2", "texto.woff2"];
+const C = "mente-v12", FILES = ["./", "app.js", "style.css", "manifest.webmanifest", "icon-192.png", "titulos.woff2", "texto.woff2"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(C).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {
