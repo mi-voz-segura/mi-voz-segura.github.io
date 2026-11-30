@@ -799,7 +799,7 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
   var head = (title, lead) => `<header class="head"><h2>${title}</h2><p>${lead}</p></header>`;
   var dots = (n, i) => `<div class="dots" aria-hidden="true">${[...Array(n)].map((_, j) => `<i class="${j < i ? "done" : j === i ? "now" : ""}"></i>`).join("")}</div>`;
   var db = emptyDB();
-  var prefs = { voice: true, pause: 2.5, rate: 1.25, v: 0 };
+  var prefs = { voice: true, pause: 2.5, rate: 1.25, voz: "", v: 0 };
   var view = "inicio";
   var LOCAL = "mente-activa:db";
   var PREFS = "mente-activa:prefs";
@@ -881,6 +881,27 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
     }
   }
   var listening = false;
+  function bloques(text) {
+    const out = [];
+    for (const f of text.trim().split(/(?<=[.!?…])\s+/)) {
+      const i = out.length - 1;
+      if (i >= 0 && out[i].length + f.length < 180) out[i] += " " + f;
+      else out.push(f);
+    }
+    return out;
+  }
+  var vocesEs = () => (window.speechSynthesis?.getVoices() ?? []).filter((v) => /^es([-_]|$)/i.test(v.lang));
+  function locucion(part) {
+    const u = new SpeechSynthesisUtterance(part);
+    u.lang = "es-ES";
+    u.rate = prefs.rate;
+    const v = prefs.voz ? vocesEs().find((x) => x.voiceURI === prefs.voz) : void 0;
+    if (v) {
+      u.voice = v;
+      u.lang = v.lang;
+    }
+    return u;
+  }
   function hush() {
     try {
       speechSynthesis.cancel();
@@ -969,11 +990,9 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
       guard = window.setTimeout(end, 4e3 + text.length * 110 / Math.min(prefs.rate, 1));
       try {
         speechSynthesis.cancel();
-        const parts = text.match(/[^.!?…]+[.!?…]*/g) ?? [text];
+        const parts = bloques(text);
         parts.forEach((part, i) => {
-          const u = new SpeechSynthesisUtterance(part.trim());
-          u.lang = "es-ES";
-          u.rate = prefs.rate;
+          const u = locucion(part);
           if (i === parts.length - 1) u.onend = end;
           u.onerror = end;
           speechSynthesis.speak(u);
@@ -1378,6 +1397,7 @@ ${text}`);
   <label>Contraseña (12 o más caracteres)<input id="pass" type="password" autocomplete="off"></label><label>Repítela (solo la primera vez)<input id="pass2" type="password" autocomplete="off"></label><button class="primary" id="syncon">Activar sincronización</button><p class="muted" id="sync" role="status"></p>`}
   <h3>Sobre ti</h3><label>Nombre<input id="name" value="${esc(s2.name)}"></label><label>Qué te cuesta al hablar<textarea id="profile" rows="4" maxlength="2000">${esc(s2.profile)}</textarea></label>
   ${check("voice", "El entrenador habla en voz alta")}  <label>Velocidad de la voz<select id="rate">${[[1, "Normal"], [1.25, "Rápida"], [1.5, "Muy rápida"], [1.75, "La más rápida"]].map(([v, n]) => `<option value="${v}" ${v === prefs.rate ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+  <label>Voz (solo en este aparato)<select id="voz"></select></label><button id="probar">▶ Probar voz</button>
   <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2, 2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
   <label>Conservar transcripciones<select id="keep">${[[0, "No guardar al cerrar"], [7, "7 días"], [30, "30 días"], [365, "1 año"]].map(([v, l]) => `<option value="${v}" ${v === s2.transcriptDays ? "selected" : ""}>${l}</option>`).join("")}</select></label>
   <p class="muted">${config() ? "Tu progreso se guarda aquí y, cifrado, en GitHub." : "Tu progreso se guarda solo en este aparato."} Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
@@ -1397,6 +1417,17 @@ ${text}`);
     });
     bind("#gap", (v) => prefs.pause = +v);
     bind("#rate", (v) => prefs.rate = +v);
+    bind("#voz", (v) => prefs.voz = v);
+    const voces = () => {
+      const sel = document.querySelector("#voz");
+      if (sel) sel.innerHTML = `<option value="">La del aparato</option>` + vocesEs().map((v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === prefs.voz ? "selected" : ""}>${esc(v.name)}${v.localService ? "" : " (necesita internet)"}</option>`).join("");
+    };
+    voces();
+    if (window.speechSynthesis) speechSynthesis.onvoiceschanged = voces;
+    $("#probar").onclick = () => {
+      hush();
+      for (const part of bloques("Hola, soy tu entrenador. Vamos a hablar con calma. ¿Qué tal te ha ido el día?")) speechSynthesis.speak(locucion(part));
+    };
     bind("#keep", (v) => {
       s2.transcriptDays = +v;
       stamp();
