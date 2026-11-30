@@ -389,19 +389,20 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
     if (!r.ok) throw fail(r.status);
     return String(r.data.text ?? "").trim();
   }
-  async function askGroq(prompt, { signal, tools, onTool } = {}) {
+  async function askGroq(prompt, { signal, tools, onTool, once, light } = {}) {
     if (!getKey()) throw new Friendly("Pon tu clave de Groq en Ajustes.");
     const messages = [{ role: "user", content: prompt }];
+    const models = light ? [...MODELS].reverse() : MODELS;
     let model = 0, useTools = !!tools;
     for (let step = 0; step < 6; step++) {
       const r = await call("/chat/completions", getKey(), { method: "POST", body: JSON.stringify({
-        model: MODELS[model],
+        model: models[model],
         reasoning_effort: "low",
         max_completion_tokens: 1200,
         messages,
         ...tools ? { tools: tools.map(({ type, ...f }) => ({ type, function: f })), tool_choice: useTools ? "auto" : "none" } : {}
       }) }, signal);
-      if (r.status === 429 && model < MODELS.length - 1) {
+      if (r.status === 429 && model < models.length - 1) {
         model++;
         continue;
       }
@@ -421,10 +422,12 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
           }
           messages.push({ role: "tool", tool_call_id: c.id, content: result });
         }
+        if (once) return "";
         useTools = step < 1;
         continue;
       }
       const text = m?.content?.trim();
+      if (once) return text ?? "";
       if (!text) throw new Friendly("La respuesta llegó vacía. Pulsa Reanudar.");
       return text;
     }
@@ -736,8 +739,24 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
   var esc = (s2) => String(s2 ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   var mmss = (s2) => `${Math.floor(s2 / 60)}:${String(Math.floor(s2 % 60)).padStart(2, "0")}`;
   var fecha = (s2) => new Date(s2).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+  var ICONS = {
+    mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    stairs: '<path d="M3 20h5v-5h5v-5h5V5h3"/>',
+    spark: '<path d="M12 3l2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4z"/>',
+    pin: '<path d="M12 5v14M5 12h14"/>',
+    words: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
+    chat: '<path d="M3 5h12v9H8l-5 4zM17 9h4v10l-4-3h-6v-2"/>',
+    path: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h8a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h8"/>',
+    book: '<path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zv14"/>',
+    flag: '<path d="M5 21V4M5 4h13l-3 4 3 4H5"/>',
+    eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
+  };
+  var icon = (n) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+  var tile = (go2, color, ico, title, text) => `<button class="tile ${color}" data-go="${go2}">${icon(ico)}<b>${title}</b><small>${text}</small></button>`;
+  var head = (title, lead) => `<header class="head"><h2>${title}</h2><p>${lead}</p></header>`;
+  var dots = (n, i) => `<div class="dots" aria-hidden="true">${[...Array(n)].map((_, j) => `<i class="${j < i ? "done" : j === i ? "now" : ""}"></i>`).join("")}</div>`;
   var db = emptyDB();
-  var prefs = { voice: true, pause: 3.5, rate: 1.25 };
+  var prefs = { voice: true, pause: 2.5, rate: 1.25, v: 0 };
   var view = "inicio";
   var LOCAL = "mente-activa:db";
   var PREFS = "mente-activa:prefs";
@@ -747,6 +766,10 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
     const raw = localStorage.getItem(LOCAL);
     if (raw) db = applyRetention(parseBackup(raw));
     prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") };
+    if (prefs.v < 2) {
+      if (prefs.pause === 3.5) prefs.pause = 2.5;
+      prefs.v = 2;
+    }
     loaded = true;
   }
   function flush() {
@@ -994,19 +1017,37 @@ ${history || "(empieza ahora: saluda en una frase)"}
 
 Fase actual: ${p.title}. ${p.goal} ${extra}
 Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una única pregunta.`;
-    const text = await askGroq(prompt, {
-      signal: ctl.signal,
-      tools: TOOLS,
-      onTool: (name, input) => {
-        const r = applyTool(db, name, input);
-        log.push(`${name} ${JSON.stringify(input).slice(0, 120)}`);
-        save();
-        return r;
-      }
-    });
+    const text = await askGroq(prompt + "\nEn esta respuesta no uses funciones ni las menciones.", { signal: ctl.signal });
+    if (mine.transcript.at(-1)?.who === "yo") void anotar(mine);
     mine.transcript.push({ who: "ia", text });
     save();
     return text;
+  }
+  async function anotar(s2) {
+    const born = generation;
+    const history = s2.transcript.slice(-4).map((t) => `${t.who === "yo" ? "Usuario" : "Entrenador"}: ${t.text}`).join("\n");
+    const prompt = `${coachInstructions(db)}
+
+YA REGISTRADO EN ESTA SESIÓN (no lo repitas): ${log.join("; ") || "nada"}
+CONVERSACIÓN:
+${history}
+
+TU ÚNICA TAREA AHORA: registrar con las funciones lo observado en la última intervención del Usuario. Si no hay nada que registrar, responde solo "nada". No converses.`;
+    try {
+      await askGroq(prompt, {
+        tools: TOOLS,
+        once: true,
+        light: true,
+        onTool: (name, input) => {
+          if (born !== generation) return "";
+          const r = applyTool(db, name, input);
+          log.push(`${name} ${JSON.stringify(input).slice(0, 120)}`);
+          save();
+          return r;
+        }
+      });
+    } catch {
+    }
   }
   async function converse(me) {
     const alive = () => me === run && active;
@@ -1020,6 +1061,7 @@ Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una �
           if (i !== ses.phase) {
             ses.phase = i;
             $("#phase").textContent = plan[i].title;
+            $("#steps").innerHTML = dots(plan.length, i);
             extra = "Acaba de empezar esta fase: enlaza con naturalidad.";
           }
           if (ses.completed) extra = "Tiempo cumplido: cierra en dos frases y despídete, sin preguntar.";
@@ -1035,7 +1077,7 @@ Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una �
         if (!alive()) return;
         if (ses.completed && ses.transcript.at(-2)?.who === "yo") break;
         while (alive()) {
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 150));
           if (!alive()) return;
           status("te escucho…", "tu-turno");
           const heard = await hear(() => status("te escucho… (sin prisa)", "escuchando"));
@@ -1125,9 +1167,9 @@ Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una �
     log = [];
     retry = "";
     const total = totalSeconds(plan);
-    $("#main").innerHTML = `<div class="train"><p class="muted" id="phase">${esc(plan[ses.phase].title)}</p>
+    $("#main").innerHTML = `<div class="train"><div id="steps">${dots(plan.length, ses.phase)}</div><p class="phase" id="phase">${esc(plan[ses.phase].title)}</p>
   <div class="clock" id="clock">${mmss(ses.seconds)} / ${mmss(total)}</div><progress id="bar" max="${total}" value="${ses.seconds}"></progress>
-  <button class="orb" id="orb" aria-label="Cortar o enviar ya">🎙</button><p class="tag" id="state" aria-live="polite">listo</p><p class="question" id="q"></p><p class="muted" id="mine"></p><p class="error" id="err" role="alert"></p>
+  <button class="orb" id="orb" aria-label="Cortar o enviar ya">${icon("mic")}</button><p class="tag" id="state" aria-live="polite">listo</p><p class="question" id="q"></p><p class="muted" id="mine"></p><p class="error" id="err" role="alert"></p>
   <button class="primary big" id="go">Empezar a hablar</button>
   <button class="big" id="pause" hidden>Pausa</button>
   <button id="end" class="link">Salir</button></div>`;
@@ -1145,19 +1187,32 @@ Responde solo con tu siguiente intervención, en texto plano, 1-2 frases y una �
     resume();
   }
   function home() {
-    const w = metrics(db, addDays(day(), -6));
-    $("#main").innerHTML = `<h1>Hola${db.settings.name ? ", " + esc(db.settings.name) : ""}</h1><p class="muted">Esta semana: ${w.days} días · ${w.minutes} min · ${w.wordsSpontaneous} palabras sin pistas</p>
+    const today = day(), on = (iso) => day(new Date(iso));
+    const dates = [...db.sessions.filter((x) => x.seconds >= 30), ...tries(), ...hechas(), ...db.registros ?? []].map((x) => on(x.date)).concat(db.moments.map((m) => on(m.created)));
+    const week = [...Array(7)].map((_, i) => addDays(today, i - 6));
+    const count = week.filter((d) => dates.includes(d)).length;
+    const due = dueItems(db.moments).length, w = dueItems(db.words).length;
+    const recalled = db.moments.some((m) => m.attempts.some((a) => a.date.length > 10 ? on(a.date) === today : a.date === today));
+    const plan2 = [
+      ["entrenar", db.sessions.some((x) => on(x.date) === today && x.completed), "Conversa 10 minutos", "Suelta la voz sin prisa"],
+      due || recalled ? ["diario", recalled && !due, "Recupera un recuerdo", due ? `Tienes ${due} esperando` : "Hecho"] : ["momento", db.moments.some((m) => on(m.created) === today), "Guarda un momento", "Mañana lo recordarás"],
+      ["valor", tries().some((x) => on(x.date) === today), "Haz un reto de hablar", "Desde medio minuto"]
+    ];
+    $("#main").innerHTML = `<header class="hello"><h1>Hola${db.settings.name ? ", " + esc(db.settings.name) : ""}</h1>
+  <div class="week" role="img" aria-label="${count} de los últimos 7 días practicando">${week.map((d) => `<span class="${dates.includes(d) ? "done" : ""} ${d === today ? "now" : ""}"><i></i>${"DLMXJVS"[(/* @__PURE__ */ new Date(d + "T12:00:00")).getDay()]}</span>`).join("")}</div>
+  <p class="muted">${count ? `${count} de los últimos 7 días practicando.` : "Tu primer punto de la semana empieza hoy."}</p></header>
   ${getKey() ? "" : '<button class="card error" data-go="ajustes">Falta tu clave de Groq. Toca aquí.</button>'}
-  <button class="primary big" data-go="entrenar">🎙 ${unfinished() ? "SEGUIR LA CONVERSACIÓN" : "CONVERSAR CON MI ENTRENADOR"}</button>
-  <button class="big" data-go="valor">RETOS PARA HABLAR CON SEGURIDAD</button>
-  
-  <button class="big" data-go="carisma">CARISMA: PRACTICAR Y APRENDER</button>
-  <button class="big" data-go="momento">＋ GUARDAR UN MOMENTO</button>
-  <button class="card" data-go="diario">${dueItems(db.moments).length} recuerdos por recuperar</button>
-  <button class="card" data-go="palabras">${w.wordsDue} palabras por repasar</button><p class="muted" id="sync" role="status">${esc(config() ? syncState : "")}</p>`;
+  <button class="hero" data-go="entrenar"><span class="blob">${icon("mic")}</span><b>${unfinished() ? "Seguir la conversación" : "Conversar con mi entrenador"}</b><small>Un toque y habláis. No hay que pulsar en cada turno.</small></button>
+  <h3>Tu camino de hoy</h3><ol class="today">${plan2.map(([g, ok, t, d]) => `<li class="${ok ? "done" : ""}"><button data-go="${g}"><b>${t}</b><small>${ok ? "Hecho hoy" : d}</small></button></li>`).join("")}</ol>
+  <h3>Elige qué entrenar</h3><div class="tiles">
+  ${tile("valor", "coral", "stairs", "Hablar con seguridad", "Retos que suben poco a poco")}
+  ${tile("carisma", "violet", "spark", "Carisma", "Escenas reales para practicar")}
+  ${tile(due || recalled ? "momento" : "diario", "mint", due || recalled ? "pin" : "book", due || recalled ? "Guardar un momento" : "Mi diario", due || recalled ? "Algo de hoy que quieras recordar" : "Lo que has guardado")}
+  ${tile("palabras", "sun", "words", "Palabras", w ? `${w} por repasar` : "Las que se te resisten")}
+  </div><p class="muted" id="sync" role="status">${esc(config() ? syncState : "")}</p>`;
   }
   function capture() {
-    $("#main").innerHTML = `<h2>Guardar un momento</h2><textarea id="t" rows="5" maxlength="1500" aria-label="Momento"></textarea>
+    $("#main").innerHTML = `${head("Guardar un momento", "Cuenta algo de hoy: quién, dónde y qué pasó. Mañana intentarás recordarlo sin mirar.")}<textarea id="t" rows="5" maxlength="1500" aria-label="Momento"></textarea>
   <div class="row"><button id="mic">🎙 Hablar</button><button class="primary" id="ok">Guardar</button><button id="fix">Mejorar mi redacción</button></div><p class="card pre" id="out" hidden></p>`;
     const box = $("#t"), out = $("#out");
     mic($("#mic"), box);
@@ -1204,8 +1259,8 @@ ${text}`);
   var full = (m) => esc(m.text) + (m.followUp ? `<br>${esc(m.followUp.q)} ${esc(m.followUp.a)}` : "");
   function diary() {
     const due = dueItems(db.moments).slice(0, 3);
-    $("#main").innerHTML = `<h2>Diario</h2>${due.length ? "<h3>Recuerda sin mirar</h3>" : ""}${due.map((m) => `<div class="card" data-m="${esc(m.id)}"><p>${fecha(m.created)}: ¿qué pasó, con quién y dónde?</p><textarea rows="3" aria-label="Mi recuerdo"></textarea><button data-show>Comparar con el registro</button><div hidden><p>${full(m)}</p><div class="row">${[["correcto", "Correcto"], ["parcial", "Parcial"], ["con_pistas", "Con pistas"], ["no_recuperado", "No lo recordé"]].map(([v, l]) => `<button data-grade="${v}">${l}</button>`).join("")}</div></div></div>`).join("")}
-  <h3>Registro</h3>${[...db.moments].reverse().slice(0, 100).map((m) => `<details class="card"><summary>${fecha(m.created)}</summary>${m.due <= day() ? '<p class="muted">Oculto hasta que lo intentes.</p>' : `<p>${full(m)}</p>`}${m.source === "sesion" ? '<p class="muted">Anotado por el entrenador: compruébalo.</p>' : ""}<button class="link" data-del="moments:${esc(m.id)}">Borrar</button></details>`).join("") || '<p class="muted">Vacío.</p>'}`;
+    $("#main").innerHTML = `${head("Diario", "Recordar con esfuerzo, antes de mirar, es el ejercicio.")}${due.length ? "<h3>Recuerda sin mirar</h3>" : ""}${due.map((m) => `<div class="card" data-m="${esc(m.id)}"><p>${fecha(m.created)}: ¿qué pasó, con quién y dónde?</p><textarea rows="3" aria-label="Mi recuerdo"></textarea><button data-show>Comparar con el registro</button><div hidden><p>${full(m)}</p><div class="row">${[["correcto", "Correcto"], ["parcial", "Parcial"], ["con_pistas", "Con pistas"], ["no_recuperado", "No lo recordé"]].map(([v, l]) => `<button data-grade="${v}">${l}</button>`).join("")}</div></div></div>`).join("")}
+  <h3>Registro</h3>${[...db.moments].reverse().slice(0, 100).map((m) => `<details class="card"><summary>${fecha(m.created)}</summary>${m.due <= day() ? '<p class="muted">Oculto hasta que lo intentes.</p>' : `<p>${full(m)}</p>`}${m.source === "sesion" ? '<p class="muted">Anotado por el entrenador: compruébalo.</p>' : ""}<button class="link" data-del="moments:${esc(m.id)}">Borrar</button></details>`).join("") || '<p class="empty">Aún no hay momentos.</p><button class="primary big" data-go="momento">Guardar el primero</button>'}`;
     document.querySelectorAll("[data-m]").forEach((card) => {
       const box = card.querySelector("textarea");
       card.querySelectorAll("button").forEach((b) => b.onclick = () => {
@@ -1226,7 +1281,7 @@ ${text}`);
   function words() {
     const counts = {};
     db.vague.forEach((v) => counts[v.expression] = (counts[v.expression] ?? 0) + 1);
-    $("#main").innerHTML = `<h2>Palabras y memoria</h2>${db.words.map((w) => `<details class="card"><summary>${w.due <= day() ? "(pendiente) " + esc(w.meaning || "toca para ver") : esc(w.word)} · <span class="tag">${wordStatus(w)}</span></summary><p><b>${esc(w.word)}</b>: ${esc(w.meaning)}</p><p class="muted">Repaso: ${w.due}</p><button class="link" data-del="words:${esc(w.id)}">Borrar</button></details>`).join("") || '<p class="muted">Aquí saldrán las palabras que te cuesten.</p>'}
+    $("#main").innerHTML = `${head("Palabras y memoria", "Aquí repasas las palabras que se te resisten, hasta que salgan solas.")}${db.words.map((w) => `<details class="card"><summary>${w.due <= day() ? "(pendiente) " + esc(w.meaning || "toca para ver") : esc(w.word)} · <span class="tag">${wordStatus(w)}</span></summary><p><b>${esc(w.word)}</b>: ${esc(w.meaning)}</p><p class="muted">Repaso: ${w.due}</p><button class="link" data-del="words:${esc(w.id)}">Borrar</button></details>`).join("") || '<p class="empty">Aquí saldrán las palabras que te cuesten al conversar.</p><button class="primary big" data-go="entrenar">Conversar ahora</button>'}
   <h3>Comodines</h3>${Object.entries(counts).map(([k, n]) => `<p>${esc(k)}: ${n}</p>`).join("") || '<p class="muted">Ninguno.</p>'}
   <h3>Secuencias · nivel ${db.level}/10</h3>${db.exercises.slice(-8).reverse().map((e) => `<p>${fecha(e.date)} · ${esc(e.type)}: ${e.correct}/${e.total}</p>`).join("")}
   <h3>Observaciones (juicio de la IA)</h3>${db.notes.slice(-10).reverse().map((n) => `<p><span class="tag">${esc(n.area)}</span> ${esc(n.note)}</p>`).join("")}`;
@@ -1234,20 +1289,25 @@ ${text}`);
   var range = 7;
   function progress() {
     const m = metrics(db, range ? addDays(day(), 1 - range) : "0000"), v = (x, u = "") => x === null ? "sin datos" : x + u;
-    const rows = [["Días entrenados", m.days], ["Minutos", m.minutes], ["Palabras espontáneas", m.wordsSpontaneous], ["Palabras con pistas", m.wordsHinted], ["No recuperadas", m.wordsFailed], ["Aprendidas (3 días seguidos sin pista)", m.wordsLearned], ["Por revisar", m.wordsDue], ["Recuerdos correctos / parciales", `${m.recallFull} / ${m.recallPartial}`], ["Con pistas / no recuperados", `${m.recallHinted} / ${m.recallFailed}`], ["Aciertos en secuencias", v(m.sequenceAccuracy, " %")], ["Comodines / 100 palabras", v(m.vaguePer100)], ["Muletillas / 100 palabras (infraestimado)", v(m.fillersPer100)]];
-    $("#main").innerHTML = `<h2>Evolución</h2><div class="row">${[[7, "Semana"], [30, "Mes"], [0, "Todo"]].map(([r, l]) => `<button data-range="${r}" aria-pressed="${r === range}">${l}</button>`).join("")}</div>${rows.map(([k, x]) => `<div class="card metric"><span>${k}</span><b>${x}</b></div>`).join("")}<p class="card">${vagueTrend(db)}</p><p class="muted">Miden los ejercicios, no tu vida cotidiana.</p>`;
+    const groups = [
+      ["Constancia", "violet", [["Días entrenados", m.days], ["Minutos", m.minutes]]],
+      ["Palabras", "sun", [["Sin pistas", m.wordsSpontaneous], ["Con pistas", m.wordsHinted], ["No recuperadas", m.wordsFailed], ["Aprendidas (3 días seguidos sin pista)", m.wordsLearned], ["Por revisar", m.wordsDue]]],
+      ["Memoria", "mint", [["Recuerdos correctos / parciales", `${m.recallFull} / ${m.recallPartial}`], ["Con pistas / no recuperados", `${m.recallHinted} / ${m.recallFailed}`], ["Aciertos en secuencias", v(m.sequenceAccuracy, " %")]]],
+      ["Forma de hablar", "coral", [["Comodines por 100 palabras", v(m.vaguePer100)], ["Muletillas por 100 palabras (se cuentan de menos)", v(m.fillersPer100)]]]
+    ];
+    $("#main").innerHTML = `${head("Evolución", "Lo que has hecho en tus ejercicios.")}<div class="row seg">${[[7, "Semana"], [30, "Mes"], [0, "Todo"]].map(([r, l]) => `<button data-range="${r}" aria-pressed="${r === range}">${l}</button>`).join("")}</div>${groups.map(([t, color, l]) => `<h3>${t}</h3><div class="stats ${color}">${l.map(([k, x]) => `<div><b class="${x === "sin datos" ? "none" : ""}">${x}</b><span>${k}</span></div>`).join("")}</div>`).join("")}<p class="card">${vagueTrend(db)}</p><p class="muted">Miden los ejercicios, no tu vida cotidiana.</p>`;
   }
   function settings() {
     const s2 = db.settings, check = (k, l) => `<label class="check"><input type="checkbox" data-pref="${k}" ${prefs[k] ? "checked" : ""}> ${l}</label>`;
-    $("#main").innerHTML = `<section><h2>Ajustes</h2><h3>Clave de Groq</h3>
-  <p class="muted">${getKey() ? "✓ Clave guardada en este móvil." : "Créala en console.groq.com/keys, solo para esta app y sin añadir tarjeta."} Se guarda sin cifrar: quien use tu móvil desbloqueado podría sacarla. Si sospechas algo, bórrala en Groq.</p>
+    $("#main").innerHTML = `<section class="settings">${head("Ajustes", "Tu clave, la sincronización y cómo quieres que te hable.")}<h3>Clave de Groq</h3>
+  <p class="muted">${getKey() ? "✓ Clave guardada en este aparato." : "Créala en console.groq.com/keys, solo para esta app y sin añadir tarjeta."} Se guarda sin cifrar: quien use este aparato desbloqueado podría sacarla. Si sospechas algo, bórrala en Groq.</p>
   <input id="key" type="password" autocomplete="off" aria-label="Clave de Groq" placeholder="gsk_…"><div class="row"><button class="primary" id="keysave">Guardar clave</button>${getKey() ? '<button class="danger" id="keydel">Quitar clave</button>' : ""}</div>
   <h3>Sincronizar móvil y ordenador</h3>${config() ? `<p class="muted">Activa en este aparato. Copia cifrada en ${esc(config().repo)}.</p><p class="muted" id="sync" role="status">${esc(syncState)}</p><div class="row"><button class="primary" id="syncgo">Sincronizar ahora</button><button id="syncoff">Desactivar aquí</button></div>` : `<p class="muted">Tus datos y la clave de Groq se cifran con tu contraseña antes de subir a un repositorio privado. Si la olvidas, esa copia no se puede recuperar.</p>
   <label>Repositorio privado<input id="repo" value="${DEFAULT_REPO}" autocapitalize="off" autocorrect="off"></label><label>Permiso de GitHub<input id="token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
   <label>Contraseña (12 o más caracteres)<input id="pass" type="password" autocomplete="off"></label><label>Repítela (solo la primera vez)<input id="pass2" type="password" autocomplete="off"></label><button class="primary" id="syncon">Activar sincronización</button><p class="muted" id="sync" role="status"></p>`}
   <h3>Sobre ti</h3><label>Nombre<input id="name" value="${esc(s2.name)}"></label><label>Qué te cuesta al hablar<textarea id="profile" rows="4" maxlength="2000">${esc(s2.profile)}</textarea></label>
   ${check("voice", "El entrenador habla en voz alta")}  <label>Velocidad de la voz<select id="rate">${[[1, "Normal"], [1.25, "Rápida"], [1.5, "Muy rápida"], [1.75, "La más rápida"]].map(([v, n]) => `<option value="${v}" ${v === prefs.rate ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
+  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2, 2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
   <label>Conservar transcripciones<select id="keep">${[[0, "No guardar al cerrar"], [7, "7 días"], [30, "30 días"], [365, "1 año"]].map(([v, l]) => `<option value="${v}" ${v === s2.transcriptDays ? "selected" : ""}>${l}</option>`).join("")}</select></label>
   <p class="muted">${config() ? "Tu progreso se guarda aquí y, cifrado, en GitHub." : "Tu progreso se guarda solo en este aparato."} Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
   <button id="export">Exportar copia</button><label>Importar copia<input id="import" type="file" accept=".json"></label><button class="danger" id="wipe">Borrar todo de este aparato</button></section>`;
@@ -1366,8 +1426,8 @@ ${text}`);
   var scale = (id, label) => `<label>${label}<select id="${id}"><option value="">Elige (0 tranquilo · 10 muy nervioso)</option>${[...Array(11)].map((_, i) => `<option>${i}</option>`).join("")}</select></label>`;
   function confidence() {
     const next = suggested() < 0 ? LEVELS.length - 1 : suggested();
-    $("#main").innerHTML = `<section><h2>Hablar con seguridad</h2><p class="muted">Empieza fácil. Puedes parar, repetir y pensar sin prisa. Te sugiero el marcado.</p>
-  ${LEVELS.map(([n], i) => `<button class="card" data-level="${i}" ${i === next ? 'aria-current="page"' : ""}>${i + 1}. ${n}</button>`).join("")}
+    $("#main").innerHTML = `<section>${head("Hablar con seguridad", "Sube un escalón cada vez. Puedes parar, repetir y pensar sin prisa. Te sugiero el resaltado.")}<div class="stairs">
+  ${LEVELS.map(([n], i) => `<button class="card step${i}" data-level="${i}" ${i === next ? 'aria-current="page"' : ""}><b>${n.split(" · ")[0]}</b><small>${n.split(" · ")[1]}</small></button>`).join("")}</div>
   <h3>Tus intentos</h3>${tries().slice(-8).reverse().map((x) => `<p>${fecha(x.date)} · nivel ${x.level + 1}: ${x.seconds} s, ${x.wpm} palabras/min, ${x.fillers} muletillas · nervios ${x.before} → ${x.after}</p>`).join("") || '<p class="muted">Aún no hay ninguno.</p>'}</section>`;
     document.querySelectorAll("[data-level]").forEach((b) => b.onclick = () => {
       const level = +b.dataset.level, list2 = LEVELS[level][1];
@@ -1418,11 +1478,14 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   var items = (l) => `<ul>${l.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   function carisma() {
     const c = curso();
-    $("#main").innerHTML = `<h2>Carisma</h2>${c ? `<p>${esc(c.titulo)}</p>
-  <button class="primary big" data-go="practicar">PRACTICAR HABLANDO</button><button class="big" data-go="situacion">MI SITUACIÓN</button><button class="big" data-go="conversaciones">DIARIO DE CONVERSACIONES</button><button class="big" data-go="aprender">APRENDER</button><button class="big" data-go="retos">RETOS</button>` : "<p>Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.</p>"}
-  <label>${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>
-  <button class="big" data-go="camara">PROBAR CÁMARA (EN PRUEBAS)</button>
-  ${c ? '<button class="danger" id="cdel">Quitar el curso</button>' : ""}`;
+    $("#main").innerHTML = `${head("Carisma", c ? esc(c.titulo) : "Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.")}${c ? `<button class="hero small violet" data-go="practicar">${icon("chat")}<b>Practicar hablando</b><small>Un personaje, tú y tres niveles</small></button><div class="tiles">
+  ${tile("situacion", "coral", "path", "Mi situación", "Prepara algo real en pasos")}
+  ${tile("conversaciones", "mint", "book", "Diario de conversaciones", "Repasa cómo te fue")}
+  ${tile("aprender", "sun", "spark", "Aprender", "Ideas, fórmulas y frases")}
+  ${tile("retos", "violet", "flag", "Retos", "Llévalo a tu día")}</div>` : ""}
+  <label class="file">${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>
+  <button class="big" data-go="camara">${icon("eye")} Probar cámara (en pruebas)</button>
+  ${c ? '<button class="link danger" id="cdel">Quitar el curso</button>' : ""}`;
     $("#cfile").onchange = async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
@@ -1447,7 +1510,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   function learn() {
     const c = curso();
     if (!c) return carisma();
-    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Aprender</h2>${c.modulos.map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button>${head("Aprender", "Abre un módulo, quédate con una idea y pruébala hoy.")}${c.modulos.map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
   <h3>Ideas clave</h3>${items(m.ideas)}${m.formulas.map((f) => `<h3>${esc(f.nombre)}</h3>${f.contexto ? `<p class="muted">${esc(f.contexto)}</p>` : ""}${items(f.pasos)}`).join("")}
   ${m.frases.length ? `<h3>Frases útiles</h3>${items(m.frases)}` : ""}</details>`).join("")}`;
   }
@@ -1455,7 +1518,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     const c = curso();
     if (!c) return carisma();
     const done = (id) => db.retos?.[id]?.v;
-    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Retos</h2>${c.modulos.filter((m) => m.retos.length).map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button>${head("Retos", "Marca cada reto cuando lo hayas hecho en la vida real.")}${c.modulos.filter((m) => m.retos.length).map((m) => `<details class="card"><summary>${esc(m.id)}. ${esc(m.titulo)}</summary>
   ${m.retos.map((r) => `<h3>${esc(r.titulo)}</h3>${r.items.map((i) => `<label class="check"><input type="checkbox" data-reto="${esc(i.id)}" ${done(i.id) ? "checked" : ""}>${esc(i.texto)}</label>`).join("")}`).join("")}</details>`).join("")}`;
     document.querySelectorAll("[data-reto]").forEach((b) => b.onchange = () => {
       (db.retos ??= {})[b.dataset.reto] = { v: b.checked, at: Date.now() };
@@ -1509,7 +1572,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     const c = curso();
     if (!c) return carisma();
     const areas = [...new Set(c.escenarios.map((e) => e.area))];
-    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button><h2>Practicar</h2>${areas.length ? "" : "<p>Tu archivo del curso no trae escenas. Carga la versión nueva.</p>"}${areas.map((a) => `<h3>${esc(a)}</h3>${c.escenarios.filter((e) => e.area === a).map((e) => `<button class="card" data-scene="${esc(e.id)}">${esc(e.titulo)}<small>${NIVELES.filter((_, n) => hechas().some((p) => p.id === e.id && p.nivel === n && p.superado)).map((n) => "✓ " + n).join(" · ") || "Sin superar"}${e.origen ? " · " + esc(e.origen) : ""}</small></button>`).join("")}`).join("")}`;
+    $("#main").innerHTML = `<button class="link" data-go="carisma">← Volver</button>${head("Practicar", "Elige una escena. Hablas con un personaje y al final te corrige el entrenador.")}${areas.length ? "" : "<p>Tu archivo del curso no trae escenas. Carga la versión nueva.</p>"}${areas.map((a) => `<h3>${esc(a)}</h3>${c.escenarios.filter((e) => e.area === a).map((e) => `<button class="card" data-scene="${esc(e.id)}">${esc(e.titulo)}<small>${NIVELES.filter((_, n) => hechas().some((p) => p.id === e.id && p.nivel === n && p.superado)).map((n) => "✓ " + n).join(" · ") || "Sin superar"}${e.origen ? " · " + esc(e.origen) : ""}</small></button>`).join("")}`).join("")}`;
     document.querySelectorAll("[data-scene]").forEach((b) => b.onclick = () => intro(c, c.escenarios.find((e) => e.id === b.dataset.scene)));
   }
   function intro(c, e) {
@@ -1518,7 +1581,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     $("#main").innerHTML = `<button class="link" data-go="practicar">← Volver</button><h2>${esc(e.titulo)}</h2><p><b>Objetivo:</b> ${esc(e.objetivo)}</p><p class="muted">El personaje: ${esc(e.personaje)}</p>${items(e.criterios)}
   ${e.empiezaUsuario ? "<p><b>Empiezas tú.</b></p>" : ""}<label class="check"><input type="checkbox" id="cam">Grabar vídeo para verme (no se envía ni se guarda)</label>
   <p class="muted">Elige nivel. Se abre el siguiente cuando superas el anterior. En todos hay botón Parar.</p>
-  ${NIVELES.map((n, i) => `<button class="big ${i ? "" : "primary"}" data-nivel="${i}" ${abierto(hechas(), e.id, i) ? "" : "disabled"}>${n.toUpperCase()}</button>`).join("")}`;
+  ${NIVELES.map((n, i) => `<button class="big ${i ? "" : "primary"}" data-nivel="${i}" ${abierto(hechas(), e.id, i) ? "" : "disabled"}>${n}</button>`).join("")}`;
     scrollTo(0, 0);
     document.querySelectorAll("[data-nivel]").forEach((b) => b.onclick = () => empezar(c, e, +b.dataset.nivel, $("#cam").checked));
   }
@@ -1605,7 +1668,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
           $("#cut").hidden = true;
           continue;
         }
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 150));
         if (!alive()) return;
         $("#pstate").textContent = "te toca: habla";
         $("#send").hidden = false;
@@ -1698,7 +1761,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       return;
     }
     const last = situ.i === c.situacion.length - 1;
-    $("#main").innerHTML = `${volver}<h2>Mi situación</h2><p class="muted">Paso ${situ.i + 1} de ${c.situacion.length}. Si preguntas al entrenador, lo escrito se envía a Groq; si usas Hablar, también el audio. No pongas nombres reales.</p>
+    $("#main").innerHTML = `${volver}${head("Mi situación", "Ordena algo que te ha pasado y prepara qué dirás.")}${dots(c.situacion.length, situ.i)}<p class="muted">Paso ${situ.i + 1} de ${c.situacion.length}. Si preguntas al entrenador, lo escrito se envía a Groq; si usas Hablar, también el audio. No pongas nombres reales.</p>
   <h3>${esc(p.titulo)}</h3><p>${esc(p.pregunta)}</p>
   ${p.formulas ? `<details class="card"><summary>Ver las fórmulas</summary>${c.modulos.flatMap((m) => m.formulas).map((x) => `<h3>${esc(x.nombre)}</h3>${items(x.pasos)}`).join("")}</details>` : ""}
   <textarea id="a" rows="4" maxlength="800" aria-label="${esc(p.titulo)}">${esc(situ.a[situ.i])}</textarea>
@@ -1750,7 +1813,7 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   function conversations() {
     const c = curso();
     if (!c?.diario.length) return carisma();
-    $("#main").innerHTML = `${volver}<h2>Diario de conversaciones</h2><p class="muted">Después de una conversación real. No lo corrige la IA. Si usas Hablar, el audio se envía a Groq para escribirlo.</p>
+    $("#main").innerHTML = `${volver}${head("Diario de conversaciones", "Después de una conversación real. No lo corrige la IA. Si usas Hablar, el audio se envía a Groq para escribirlo.")}
   ${c.diario.map((q, i) => `<label>${esc(q)}<textarea data-q="${i}" rows="3" maxlength="1500">${esc(borrador[i])}</textarea></label><button data-mic="${i}">🎙 Hablar</button>`).join("")}
   <button class="primary big" id="ok">Guardar</button>${guardados("diario")}`;
     const boxes = [...document.querySelectorAll("[data-q]")], d = borrador;
