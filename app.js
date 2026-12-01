@@ -2047,10 +2047,10 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     out.hidden = false;
     const hist = [];
     const prompt = () => `Eres el entrenador de memoria y comunicación oral, en español de España. Tu única tarea ahora es el paso "${p.titulo}". Pregunta base del paso: ${p.pregunta}
-Reglas: NUNCA inventes hechos, escenas, personas ni objetos: solo hablas de lo que la persona ha contado. Habla SOLO de la situación que la persona cuenta en este paso. No cambies de tema, no des consejos generales y no hables de otras cosas. Si lo que dice no tiene que ver con el paso, vuelve con amabilidad a la pregunta del paso. Texto plano, en voz alta, sin listas ni símbolos, máximo tres frases cortas y UNA sola pregunta.
+Reglas: NUNCA inventes hechos, escenas, personas ni objetos: solo hablas de lo que la persona ha contado. Habla SOLO de la situación que la persona cuenta en este paso. No cambies de tema, no des consejos generales y no hables de otras cosas. Si lo que dice no tiene que ver con el paso, vuelve con amabilidad a la pregunta del paso. Usa palabras sencillas de todos los días, sin términos técnicos. Si la persona pide que le propongas situaciones, ofrece tres distintas, cada una en una frase corta, elegidas entre: una crítica de un compañero en el trabajo, un comentario incómodo de un familiar, un vendedor que insiste en la calle, un compañero que te pide un favor y tienes que decir que no, una burla delante de otros, o proponer quedar a alguien que te gusta; cuando elija una, ponla en marcha y ayúdale paso a paso. Si prefiere contar algo suyo, haz preguntas de una en una para que cuente el contexto: con quién, dónde, qué pasó y qué dijo cada uno. Texto plano, en voz alta, sin listas ni símbolos, máximo tres frases cortas y UNA sola pregunta.
 ${hist.length ? "Conversación hasta ahora:\n" + hist.map((h) => `${h.who}: ${h.text}`).join("\n") + "\nResponde al último mensaje de la persona." : "Empieza con una sola pregunta breve sobre este paso."}`;
     try {
-      let reply = `Cuéntame una situación real que te haya pasado. ${p.pregunta}`;
+      let reply = i === 0 ? "Podemos trabajar algo que te ha pasado, o te propongo situaciones para practicar. ¿Qué prefieres: contarme algo que te pasó, o que te dé varias situaciones para elegir?" : `Seguimos con lo que me has contado. ${p.pregunta}`;
       while (!me.stopped) {
         hist.push({ who: "Entrenador", text: reply });
         out.textContent = reply;
