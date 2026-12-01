@@ -327,6 +327,8 @@ ${list2("Sesiones recientes (evita repetir temas)", last)}`;
     };
     if (words2 > 5 && words2 >= memories) move("palabras");
     else if (memories > 3) move("recuerdos");
+    const f = (db2.settings.sessionMin ?? 10) / 10;
+    plan2.forEach((p) => p.seconds = Math.max(15, Math.round(p.seconds * f / 5) * 5));
     return plan2;
   }
   var totalSeconds = (p) => p.reduce((s2, x) => s2 + x.seconds, 0);
@@ -1237,10 +1239,17 @@ TU ÚNICA TAREA AHORA: registrar con las funciones lo observado en la última in
     $("#main").innerHTML = `<div class="train"><div id="steps">${dots(plan.length, ses.phase)}</div><p class="phase" id="phase">${esc(plan[ses.phase].title)}</p>
   <div class="clock" id="clock">${mmss(ses.seconds)} / ${mmss(total)}</div><progress id="bar" max="${total}" value="${ses.seconds}"></progress>
   <button class="orb" id="orb" aria-label="Cortar o enviar ya">${icon("mic")}</button><p class="tag" id="state" aria-live="polite">listo</p><p class="question" id="q"></p><p class="muted" id="mine"></p><p class="error" id="err" role="alert"></p>
+  ${ses.seconds ? "" : `<p class="muted">¿Cuánto tiempo quieres?</p><div class="row" id="mins">${[3, 5, 10, 15].map((m) => `<button class="${(db.settings.sessionMin ?? 10) === m ? "primary" : ""}" data-min="${m}">${m} min</button>`).join("")}</div>`}
   <button class="primary big" id="go">Empezar a hablar</button>
   <button class="big" id="pause" hidden>Pausa</button>
   <button id="end" class="link">Salir</button></div>`;
     $("#go").onclick = resume;
+    document.querySelectorAll("[data-min]").forEach((b) => b.onclick = () => {
+      db.settings.sessionMin = +b.dataset.min;
+      db.settingsAt = Date.now();
+      save(true);
+      training();
+    });
     $("#pause").onclick = pause;
     $("#orb").onclick = () => {
       if (!active) return resume();
@@ -1267,11 +1276,9 @@ TU ÚNICA TAREA AHORA: registrar con las funciones lo observado en la última in
   <button class="today-card${hoy.hecho ? " done" : ""}" data-go="${hoy.go}"><small>Tu práctica de hoy${hoy.hecho ? " · hecha ✓" : ""}</small><b>${esc(hoy.titulo)}</b><small>${esc(hoy.texto)}</small></button>
   <button class="hero" data-go="entrenar"><span class="blob">${icon("mic")}</span><b>${unfinished() ? "Seguir la conversación" : "Conversar con mi entrenador"}</b><small>Un toque y habláis. No hay que pulsar en cada turno.</small></button>
   ${unfinished() ? '<button class="big" id="fresh">Empezar una conversación nueva</button>' : ""}
-  <h3>Elige qué entrenar</h3><div class="tiles">
-  ${tile("valor", "coral", "stairs", "Hablar con seguridad", "Retos que suben poco a poco")}
-  ${tile("carisma", "violet", "spark", "Carisma", "Escenas reales para practicar")}
-  ${tile("momento", "mint", "pin", "Guardar un momento", "Algo de hoy que quieras recordar")}
-  ${tile("palabras", "sun", "words", "Palabras", w ? `${w} por repasar` : "Las que se te resisten")}
+  <h3>Elige qué trabajar</h3><div class="tiles">
+  ${tile("carisma", "violet", "spark", "Carisma", "Tu curso, paso a paso")}
+  ${tile("memoria", "mint", "pin", "Memoria", "Recordar lo que has hecho hoy")}
   </div><p class="muted" id="sync" role="status">${esc(config() ? syncState : "")}</p>`;
     const fresh = document.querySelector("#fresh");
     if (fresh) fresh.onclick = () => {
@@ -1299,7 +1306,7 @@ TU ÚNICA TAREA AHORA: registrar con las funciones lo observado en la última in
       const wait = dueItems(db.moments).length, saved = db.moments.some((m) => on(m.created) === today);
       return wait || recalled ? { go: "diario", hecho: recalled && !wait, titulo: "Recupera un recuerdo", texto: wait ? `Tienes ${wait} esperando` : "Recuerdos al día" } : { go: "momento", hecho: saved, titulo: "Guarda un momento", texto: "Mañana intentarás recordarlo" };
     }
-    return { go: "entrenar", hecho: db.sessions.some((x) => on(x.date) === today && x.completed), titulo: "Conversa 10 minutos", texto: "Suelta la voz sin prisa" };
+    return { go: "entrenar", hecho: db.sessions.some((x) => on(x.date) === today && x.completed), titulo: `Conversa ${db.settings.sessionMin ?? 10} minutos`, texto: "Suelta la voz sin prisa" };
   }
   function capture() {
     $("#main").innerHTML = `${head("Guardar un momento", "Cuenta algo de hoy: quién, dónde y qué pasó. Mañana intentarás recordarlo sin mirar.")}<textarea id="t" rows="5" maxlength="1500" aria-label="Momento"></textarea>
@@ -1583,18 +1590,19 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     const cargar2 = `<label class="file">${c ? "Cambiar" : "Cargar"} el archivo del curso<input type="file" id="cfile" accept=".json,application/json"></label>`;
     let camino = "";
     if (c) {
-      const due = pendientes(c, db).length, n = siguiente(c, db);
-      camino = `<button class="hero small violet" data-go="siguiente">${icon("path")}<b>${due ? "Repasar de memoria" : n ? "Tu siguiente paso" : "Seguir practicando"}</b><small>${esc(due ? `${due} ${due === 1 ? "tarjeta" : "tarjetas"} para hoy` : n ? `${NOMBRES[n.paso][0]} · ${n.m.titulo}` : "Has completado el camino")}</small></button>
-    <h3>Tu camino</h3>${c.modulos.map((m) => {
+      const n = siguiente(c, db);
+      camino = `<button class="hero small violet" data-go="cursopaso">${icon("path")}<b>${n ? "Seguir con mi curso" : "Seguir practicando"}</b><small>${esc(n ? `${NOMBRES[n.paso][0]} · ${n.m.titulo}` : "Has completado las 4 etapas")}</small></button>
+    <h3>Las 4 etapas</h3>${c.modulos.map((m) => {
         const p = pasos(c, m, db), k = p.filter((x) => x.hecho).length;
         return `<button class="card modulo" data-mod="${esc(m.id)}"><b>${esc(m.id)}. ${esc(m.titulo)}</b><span class="dots" aria-hidden="true">${p.map((x) => `<i class="${x.hecho ? "done" : ""}"></i>`).join("")}</span><small>${k === p.length ? "Completado ✓" : `${k} de ${p.length} pasos`}</small></button>`;
       }).join("")}
-    <h3>Ir directo a</h3><div class="tiles">
-    ${tile("practicar", "violet", "chat", "Practicar hablando", "Todas las escenas")}
-    ${tile("situacion", "coral", "path", "Mi situación", "Prepara algo real en pasos")}
-    ${tile("conversaciones", "mint", "book", "Diario de conversaciones", "Repasa cómo te fue")}
-    ${tile("aprender", "sun", "spark", "Aprender", "Ideas, fórmulas y frases")}
-    ${tile("retos", "violet", "flag", "Retos", "Llévalo a tu día")}</div>`;
+    <h3>Más para practicar</h3><div class="tiles">
+    ${tile("situacion", "coral", "path", "Mi situación", "Prepara algo real, paso a paso")}
+    ${tile("practicar", "violet", "chat", "Practicar hablando", "Escenas para hablar")}
+    ${tile("valor", "mint", "stairs", "Hablar con seguridad", "Retos que suben poco a poco")}
+    ${tile("retos", "sun", "flag", "Retos", "Llévalo a tu día")}
+    ${tile("aprender", "violet", "spark", "Aprender", "Ideas, fórmulas y frases")}
+    ${tile("conversaciones", "mint", "book", "Cómo me ha ido", "Repasa tus prácticas")}</div>`;
     }
     $("#main").innerHTML = `${head("Carisma", c ? esc(c.titulo) : "Carga el archivo de tu curso. Se queda en tu aparato y, si sincronizas, en tu copia cifrada.")}${camino}
   <button class="big" data-go="camara">${icon("eye")} Probar cámara (en pruebas)</button>
@@ -1641,6 +1649,30 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
       return go("recordar");
     }
     go(p === "entender" ? "entender" : p === "practicar" ? "escenas" : "vida");
+  }
+  function memoria() {
+    const c = curso(), due = c ? pendientes(c, db).length : 0, w = dueItems(db.words).length, m = dueItems(db.moments).length;
+    $("#main").innerHTML = `${head("Memoria", "Aquí recuerdas lo que has hecho y lo que has aprendido.")}
+  <div class="tiles">
+  ${tile("momento", "mint", "pin", "Guardar un momento", "Algo de hoy que quieras recordar")}
+  ${tile("diario", "coral", "book", "Mis recuerdos", m ? `${m} por recordar` : "Recupéralos sin mirar")}
+  ${tile("palabras", "sun", "words", "Palabras", w ? `${w} por repasar` : "Las que se te resisten")}
+  ${c ? tile("repasar", "violet", "path", "Repasar el curso", due ? `${due} ${due === 1 ? "tarjeta" : "tarjetas"} para hoy` : "Nada pendiente hoy") : ""}</div>`;
+  }
+  function repasar() {
+    const c = curso(), due = c ? pendientes(c, db) : [];
+    if (!due.length) return go("memoria");
+    cola = due;
+    modId = "";
+    go("recordar");
+  }
+  function cursopaso() {
+    const c = curso();
+    if (!c) return go("carisma");
+    const n = siguiente(c, db);
+    if (!n) return go("practicar");
+    modId = n.m.id;
+    abrirPaso(n.paso);
   }
   function irSiguiente() {
     const c = curso();
@@ -2138,7 +2170,7 @@ Cada análisis: ${seg} s`;
     b.dataset.sure = "1";
     b.textContent = "Toca otra vez para confirmar";
   }
-  var VIEWS = { camara: cameraTest, situacion: situation, conversaciones: conversations, practicar: practice, carisma, siguiente: irSiguiente, modulo, entender, recordar, escenas: escenasModulo, vida, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
+  var VIEWS = { memoria, repasar, cursopaso, camara: cameraTest, situacion: situation, conversaciones: conversations, practicar: practice, carisma, siguiente: irSiguiente, modulo, entender, recordar, escenas: escenasModulo, vida, aprender: learn, retos: challenges, valor: confidence, inicio: home, entrenar: training, momento: capture, diario: diary, palabras: words, progreso: progress, ajustes: settings };
   function go(v) {
     cerrarEscena();
     cerrarOjo();
@@ -2147,7 +2179,7 @@ Cada análisis: ${seg} s`;
     view = v;
     note("");
     VIEWS[v]();
-    if (v === "siguiente") return;
+    if (v === "siguiente" || v === "cursopaso") return;
     $("nav").hidden = v === "entrenar";
     document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.go === v));
     scrollTo(0, 0);
