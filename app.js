@@ -1049,7 +1049,7 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
             n++;
           }
         } else loud = 0;
-        if (first && (now - last >= prefs.pause * 1e3 || now - first >= 15e4)) finish("voz");
+        if (first && (now - last >= (o.pause ?? prefs.pause) * 1e3 || now - first >= 15e4)) finish("voz");
         else if (!first && now - start >= (o.maxWait ?? 6e4)) finish("silencio");
       }, 100);
       ear = (send) => finish(send && first ? "voz" : "cancelar");
@@ -1405,7 +1405,7 @@ ${text}`);
   <h3>Sobre ti</h3><label>Nombre<input id="name" value="${esc(s2.name)}"></label><label>Qué te cuesta al hablar<textarea id="profile" rows="4" maxlength="2000">${esc(s2.profile)}</textarea></label>
   ${check("voice", "El entrenador habla en voz alta")}  <label>Velocidad de la voz<select id="rate">${[[1, "Normal"], [1.25, "Rápida"], [1.5, "Muy rápida"], [1.75, "La más rápida"]].map(([v, n]) => `<option value="${v}" ${v === prefs.rate ? "selected" : ""}>${n}</option>`).join("")}</select></label>
   <label>Voz (solo en este aparato)<select id="voz"></select></label><button id="probar">▶ Probar voz</button>
-  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[2, 2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
+  <label>En la conversación, esperar este silencio antes de contestar<select id="gap">${[1, 1.5, 2, 2.5, 3.5, 5, 7].map((v) => `<option value="${v}" ${v === prefs.pause ? "selected" : ""}>${String(v).replace(".", ",")} segundos</option>`).join("")}</select></label>
   <label>Conservar transcripciones<select id="keep">${[[0, "No guardar al cerrar"], [7, "7 días"], [30, "30 días"], [365, "1 año"]].map(([v, l]) => `<option value="${v}" ${v === s2.transcriptDays ? "selected" : ""}>${l}</option>`).join("")}</select></label>
   <p class="muted">${config() ? "Tu progreso se guarda aquí y, cifrado, en GitHub." : "Tu progreso se guarda solo en este aparato."} Tu voz y el texto del entrenamiento (incluidos recuerdos y perfil) se envían a Groq. Exporta copias: si borras los datos del navegador, se pierden.</p>
   <button id="export">Exportar copia</button><label>Importar copia<input id="import" type="file" accept=".json"></label><button class="danger" id="wipe">Borrar todo de este aparato</button></section>`;
@@ -2057,7 +2057,7 @@ ${hist.length ? "Conversación hasta ahora:\n" + hist.map((h) => `${h.who}: ${h.
         s2.r[i] = reply;
         await say(reply);
         if (me.stopped) break;
-        const heard = await hear(() => {}, { maxWait: 6e4 });
+        const heard = await hear(() => {}, { maxWait: 6e4, pause: 1.5 });
         if (me.stopped) break;
         if (heard === "silencio") {
           note("No te he oído. Pulsa «Hablar con el entrenador» para seguir.");
@@ -2073,7 +2073,7 @@ ${hist.length ? "Conversación hasta ahora:\n" + hist.map((h) => `${h.who}: ${h.
         hist.push({ who: "Tú", text });
         box.value = `${box.value} ${text}`.trim();
         s2.a[i] = box.value;
-        reply = await askGroq(prompt(), {});
+        reply = await askGroq(prompt(), { light: true });
       }
     } catch (e) {
       if (!me.stopped) note(errorText(e));
