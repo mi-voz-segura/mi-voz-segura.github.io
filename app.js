@@ -2027,6 +2027,64 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     box.oninput = () => keep(box.value);
     mic(button, box, () => keep(box.value));
   }
+  var voice = null;
+  async function voiceSituation(p, s2, i, box, out, b) {
+    const me = { stopped: false };
+    me.stop = () => {
+      me.stopped = true;
+      ear?.();
+      hush();
+      if (voice === me) voice = null;
+      b.textContent = "Hablar con el entrenador";
+      b.classList.add("primary");
+    };
+    voice = me;
+    audio ??= new AudioContext();
+    if (audio.state === "suspended") audio.resume().catch(() => {});
+    speechSynthesis?.speak(new SpeechSynthesisUtterance(""));
+    b.textContent = "Terminar";
+    b.classList.remove("primary");
+    out.hidden = false;
+    const hist = [];
+    const prompt = () => `Eres el entrenador de memoria y comunicación oral, en español de España, cercano y claro. Estás en el paso "${p.titulo}": ${p.pregunta}
+Respondes en voz alta: texto plano, frases cortas, sin listas ni símbolos, máximo tres frases y UNA sola pregunta. Dale tiempo y no interrumpas.
+${hist.length ? "Conversación hasta ahora:\n" + hist.map((h) => `${h.who}: ${h.text}`).join("\n") + "\nResponde al último mensaje de la persona." : "Empieza con una sola pregunta breve sobre este paso."}`;
+    try {
+      let reply = await askGroq(prompt(), {});
+      while (!me.stopped) {
+        hist.push({ who: "Entrenador", text: reply });
+        out.textContent = reply;
+        s2.r[i] = reply;
+        await say(reply);
+        if (me.stopped) break;
+        const heard = await hear(() => {}, { maxWait: 6e4 });
+        if (me.stopped) break;
+        if (heard === "silencio") {
+          note("No te he oído. Pulsa «Hablar con el entrenador» para seguir.");
+          break;
+        }
+        if (!heard) break;
+        const text = await transcribe(heard.blob);
+        if (me.stopped) break;
+        if (!text) {
+          note("No te he entendido. Vuelvo a escuchar.");
+          continue;
+        }
+        hist.push({ who: "Tú", text });
+        box.value = `${box.value} ${text}`.trim();
+        s2.a[i] = box.value;
+        reply = await askGroq(prompt(), {});
+      }
+    } catch (e) {
+      if (!me.stopped) note(errorText(e));
+    } finally {
+      if (voice === me) voice = null;
+      if (b.isConnected) {
+        b.textContent = "Hablar con el entrenador";
+        b.classList.add("primary");
+      }
+    }
+  }
   var volver = '<button class="link" data-go="carisma">← Volver</button>';
   function situation() {
     const c = curso();
@@ -2041,40 +2099,28 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
   <h3>${esc(p.titulo)}</h3><p>${esc(p.pregunta)}</p>
   ${p.formulas ? `<details class="card"><summary>Ver las fórmulas</summary>${c.modulos.flatMap((m) => m.formulas).map((x) => `<h3>${esc(x.nombre)}</h3>${items(x.pasos)}`).join("")}</details>` : ""}
   <textarea id="a" rows="4" maxlength="800" aria-label="${esc(p.titulo)}">${esc(situ.a[situ.i])}</textarea>
-  <div class="row"><button id="mic">🎙 Hablar</button><button id="ask">Preguntar al entrenador</button></div>
+  <div class="row"><button id="mic">🎙 Hablar</button><button class="primary" id="ask">${voice ? "Terminar" : "Hablar con el entrenador"}</button></div>
   <p class="card pre" id="out" role="status" ${situ.r[situ.i] ? "" : "hidden"}>${esc(situ.r[situ.i])}</p>
   <div class="row">${situ.i ? '<button id="prev">Anterior</button>' : ""}<button class="primary" id="next">${last ? "Guardar" : "Siguiente"}</button></div>${guardados("situacion")}`;
     const box = $("#a"), i = situ.i, s2 = situ;
     campo(box, $("#mic"), (v) => s2.a[i] = v);
     const move = (to) => {
       if (listening) return note("Termina primero de grabar.");
+      voice?.stop();
       s2.a[i] = box.value;
       s2.i = to;
       go("situacion");
     };
     if (i) $("#prev").onclick = () => move(i - 1);
-    $("#ask").onclick = async () => {
+    $("#ask").onclick = () => {
+      if (voice) return voice.stop();
       if (listening) return note("Termina primero de grabar.");
+      if (!getKey()) return note("Pon tu clave de Groq en Ajustes para hablar con el entrenador.");
       s2.a[i] = box.value;
-      if (!s2.a.some((x) => x?.trim())) return note("Escribe o di algo primero.");
-      const b = $("#ask"), out = $("#out");
-      b.disabled = true;
-      out.hidden = false;
-      out.textContent = "Pensando…";
-      let text, ok = false;
-      try {
-        text = await askGroq(pedirAyuda(c, i, s2.a));
-        ok = true;
-      } catch (e) {
-        text = errorText(e);
-      }
-      if (ok) s2.r[i] = text;
-      if (out.isConnected) {
-        out.textContent = text;
-        b.disabled = false;
-      }
+      voiceSituation(c.situacion[i], s2, i, box, $("#out"), $("#ask"));
     };
     $("#next").onclick = () => {
+      voice?.stop();
       if (!last) return move(i + 1);
       if (listening) return note("Termina primero de grabar.");
       s2.a[i] = box.value;
