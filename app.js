@@ -2047,10 +2047,10 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     out.hidden = false;
     const hist = [];
     const prompt = () => `Eres el entrenador de memoria y comunicación oral, en español de España. Tu única tarea ahora es el paso "${p.titulo}". Pregunta base del paso: ${p.pregunta}
-Reglas: habla SOLO de la situación que la persona cuenta en este paso. No cambies de tema, no des consejos generales y no hables de otras cosas. Si lo que dice no tiene que ver con el paso, vuelve con amabilidad a la pregunta del paso. Texto plano, en voz alta, sin listas ni símbolos, máximo tres frases cortas y UNA sola pregunta.
+Reglas: NUNCA inventes hechos, escenas, personas ni objetos: solo hablas de lo que la persona ha contado. Habla SOLO de la situación que la persona cuenta en este paso. No cambies de tema, no des consejos generales y no hables de otras cosas. Si lo que dice no tiene que ver con el paso, vuelve con amabilidad a la pregunta del paso. Texto plano, en voz alta, sin listas ni símbolos, máximo tres frases cortas y UNA sola pregunta.
 ${hist.length ? "Conversación hasta ahora:\n" + hist.map((h) => `${h.who}: ${h.text}`).join("\n") + "\nResponde al último mensaje de la persona." : "Empieza con una sola pregunta breve sobre este paso."}`;
     try {
-      let reply = await askGroq(prompt(), {});
+      let reply = `Cuéntame una situación real que te haya pasado. ${p.pregunta}`;
       while (!me.stopped) {
         hist.push({ who: "Entrenador", text: reply });
         out.textContent = reply;
