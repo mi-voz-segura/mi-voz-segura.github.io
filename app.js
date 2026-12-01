@@ -896,7 +896,9 @@ La última línea debe ser exactamente "RESULTADO: SUPERADO" si logró el objeti
   function locucion(part) {
     const u = new SpeechSynthesisUtterance(part);
     u.lang = "es-ES";
-    u.rate = prefs.rate;
+    const q = /\?\s*$/.test(part);
+    u.rate = prefs.rate * (q ? 0.96 : 0.98 + Math.random() * 0.06);
+    u.pitch = q ? 1.12 : 0.97 + Math.random() * 0.1;
     const v = prefs.voz ? vocesEs().find((x) => x.voiceURI === prefs.voz) : void 0;
     if (v) {
       u.voice = v;
@@ -2046,8 +2048,8 @@ Responde en 3 líneas: una cosa concreta que ha hecho bien (cita sus palabras; s
     b.classList.remove("primary");
     out.hidden = false;
     const hist = [];
-    const prompt = () => `Eres el entrenador de memoria y comunicación oral, en español de España. Tu única tarea ahora es el paso "${p.titulo}". Pregunta base del paso: ${p.pregunta}
-Reglas: NUNCA inventes hechos, escenas, personas ni objetos: solo hablas de lo que la persona ha contado. Habla SOLO de la situación que la persona cuenta en este paso. No cambies de tema, no des consejos generales y no hables de otras cosas. Si lo que dice no tiene que ver con el paso, vuelve con amabilidad a la pregunta del paso. Usa palabras sencillas de todos los días, sin términos técnicos. Si la persona pide que le propongas situaciones, ofrece tres distintas, cada una en una frase corta, elegidas entre: una crítica de un compañero en el trabajo, un comentario incómodo de un familiar, un vendedor que insiste en la calle, un compañero que te pide un favor y tienes que decir que no, una burla delante de otros, o proponer quedar a alguien que te gusta; cuando elija una, ponla en marcha y ayúdale paso a paso. Si prefiere contar algo suyo, haz preguntas de una en una para que cuente el contexto: con quién, dónde, qué pasó y qué dijo cada uno. Texto plano, en voz alta, sin listas ni símbolos, máximo tres frases cortas y UNA sola pregunta.
+    const prompt = () => `Eres un entrenador cercano, como un amigo que sabe de comunicación, hablando por voz en español de España. Estás en el paso "${p.titulo}": ${p.pregunta}
+Habla como una persona en una conversación, no como un formulario: reacciona primero a lo que te ha dicho con una frase natural y corta («vaya», «entiendo», «uf, eso tiene que ser incómodo», «qué bien»), muestra que le has escuchado repitiendo con tus palabras algo de lo que contó, y solo después, si hace falta, haz UNA pregunta sencilla. A veces basta con comentar, sin preguntar. Frases cortas, tono cálido y relajado, tuteo, palabras de todos los días, sin listas, sin símbolos, sin sonar a cuestionario, máximo tres frases. Nunca inventes hechos, escenas, personas ni objetos: solo lo que la persona ha contado. Si se va del tema, devuélvela con suavidad. Si pide situaciones para practicar, ofrece tres distintas en una frase cada una, elegidas entre: una crítica de un compañero en el trabajo, un comentario incómodo de un familiar, un vendedor que insiste en la calle, un compañero que te pide un favor y tienes que decir que no, una burla delante de otros, o proponer quedar a alguien que te gusta; cuando elija una, ponla en marcha y ayúdale paso a paso. Si prefiere contar algo suyo, ve descubriendo con calma el contexto: con quién, dónde, qué pasó y qué dijo cada uno.
 ${hist.length ? "Conversación hasta ahora:\n" + hist.map((h) => `${h.who}: ${h.text}`).join("\n") + "\nResponde al último mensaje de la persona." : "Empieza con una sola pregunta breve sobre este paso."}`;
     try {
       let reply = i === 0 ? "Podemos trabajar algo que te ha pasado, o te propongo situaciones para practicar. ¿Qué prefieres: contarme algo que te pasó, o que te dé varias situaciones para elegir?" : `Seguimos con lo que me has contado. ${p.pregunta}`;
